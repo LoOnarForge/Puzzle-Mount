@@ -5032,6 +5032,8 @@ MonoBehaviour:
   eyeTransitionDuration: 0.25
   eyeFlashDuration: 0.075
   transitionCompleteParticleSystem: {fileID: 0}
+  isPSActive: 1
+  isLaserSkull: 0
   emissionIntensity: 1
 --- !u!33 &8651959522362872092
 MeshFilter:
@@ -5104,7 +5106,7 @@ GameObject:
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
-  m_StaticEditorFlags: 0
+  m_StaticEditorFlags: 2147483647
   m_IsActive: 1
 --- !u!4 &4005560792186095129
 Transform:
@@ -5134,6 +5136,7 @@ GameObject:
   - component: {fileID: 1395419673540892138}
   - component: {fileID: 7612351720230523034}
   - component: {fileID: 4807603623033899005}
+  - component: {fileID: -7639887562531882151}
   m_Layer: 10
   m_Name: Skull (001)
   m_TagString: Untagged
@@ -5178,6 +5181,8 @@ MonoBehaviour:
   eyeTransitionDuration: 0.25
   eyeFlashDuration: 0.075
   transitionCompleteParticleSystem: {fileID: 1794084321277130594}
+  isPSActive: 1
+  isLaserSkull: 0
   emissionIntensity: 1
 --- !u!114 &4807603623033899005
 MonoBehaviour:
@@ -5197,3 +5202,15 @@ MonoBehaviour:
   bobWorldX: 0
   bobWorldY: 1
   bobWorldZ: 0
+--- !u!114 &-7639887562531882151
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8793945830799950048}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 981fdf2073753154db907456838b7406, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::OcclusionComplexMeshMarker

@@ -37,7 +37,8 @@ public class ObjectFloating : MonoBehaviour
 
     private void Awake()
     {
-        gameObject.isStatic = false;
+        foreach (Transform t in transform.GetComponentsInChildren<Transform>(true))
+            t.gameObject.isStatic = false;
 
         restWorldPosition = transform.position;
         RollActiveCycleParameters();
