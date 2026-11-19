@@ -1363,10 +1363,54 @@ public class CameraFollow : MonoBehaviour
                 return true;
         }
 
+        if (RendererIsOcclusionExemptForActivePush(renderer))
+            return true;
+
         if (RendererIsOcclusionExemptWhileInteractivelyHovered(renderer))
             return true;
 
         return false;
+    }
+
+    private RunodeMovement GetActivePushOcclusionExemptRunode()
+    {
+        if (timCubeController == null)
+            timCubeController = FindAnyObjectByType<TimCubeController>();
+        if (timCubeController == null)
+            return null;
+
+        RunodeMovement target = timCubeController.CurrentTargetCube;
+        if (target == null)
+            return null;
+
+        if (tim == null)
+            tim = FindAnyObjectByType<CharacterMovement>();
+
+        bool timWalkingIntoPush = tim != null
+            && tim.GetMovementDirectionExternal().sqrMagnitude >= 0.01f
+            && timCubeController.PushableRunode == target;
+
+        if (timWalkingIntoPush || target.isMovingPos)
+            return target;
+
+        return null;
+    }
+
+    private static bool RendererIsUnderRunodeRoot(Renderer renderer, Transform runodeRoot)
+    {
+        if (renderer == null || runodeRoot == null)
+            return false;
+
+        return renderer.transform == runodeRoot || renderer.transform.IsChildOf(runodeRoot);
+    }
+
+    private bool RendererIsOcclusionExemptForActivePush(Renderer renderer)
+    {
+        RunodeMovement pushed = GetActivePushOcclusionExemptRunode();
+        if (pushed == null)
+            return false;
+
+        return RendererIsUnderRunodeRoot(renderer, pushed.transform);
     }
 
     private bool ShouldExcludeBesideTimNotOnTimCameraLine(Renderer renderer)
@@ -1386,6 +1430,9 @@ public class CameraFollow : MonoBehaviour
     private bool RendererIsOcclusionExemptWhileInteractivelyHovered(Renderer renderer)
     {
         if (renderer == null)
+            return false;
+
+        if (GetActivePushOcclusionExemptRunode() != null && RendererBelongsToRunode(renderer))
             return false;
 
         if (timCubeController == null)
