@@ -82,6 +82,19 @@ public class CameraFollow : MonoBehaviour
     [HideInInspector] public float occlusionBelowAimMargin = 0.35f;
     [HideInInspector] public float occlusionPastAimMargin = 0.05f;
 
+    [Tooltip("Hard-hide lens clutter when zoomed out (scroll). Off when Zoom Close Amount is above this — no hide when zoomed in on Tim.")]
+    [Range(0f, 1f)]
+    public float nearCameraHardHideZoomCloseMax = 0.42f;
+
+    [Min(0.1f)]
+    public float nearCameraHardHideDistance = 2.25f;
+
+    [Min(0.1f)]
+    public float nearCameraHardHideReleaseDistance = 2.85f;
+
+    [Min(0.25f)]
+    public float nearCameraHardHideMaxForwardDepth = 4f;
+
     [Header("CAMERA FOLLOW SETTINGS")]
     [Header("Camera Responsivness:")]
     [Tooltip("Adjusts speed and damping (0 = Lazy, 1 = Snappy)")]
@@ -247,6 +260,9 @@ public class CameraFollow : MonoBehaviour
     private readonly List<Renderer> occlusionGroupRendererScratch = new List<Renderer>();
 #endif
     private readonly Dictionary<Renderer, Material[]> ghostSwappedOriginalMaterials = new Dictionary<Renderer, Material[]>();
+    private readonly Dictionary<Renderer, bool> nearCameraHardHiddenRenderers = new Dictionary<Renderer, bool>();
+    private readonly HashSet<Renderer> nearCameraHardHideTargetsScratch = new HashSet<Renderer>();
+    private readonly HashSet<OcclusionComplexMeshMarker> nearCameraComplexMeshHitScratch = new HashSet<OcclusionComplexMeshMarker>();
     private readonly Dictionary<Renderer, Transform> occlusionPreserveAnchorByRenderer = new Dictionary<Renderer, Transform>();
     private readonly Vector3[] occlusionBesideTimFootprintScratch = new Vector3[5];
     private bool occlusionBesideTimFrameCacheValid;
@@ -1006,6 +1022,7 @@ public class CameraFollow : MonoBehaviour
         if (occlusionMeshCandidates.Count == 0)
             CacheOcclusionMeshCandidates();
 
+        SyncNearCameraHardHide();
         BuildFrameHiddenRenderersForOcclusionVolume();
         SyncDeviceGhostSpriteMaterialFromSource(GetDeviceOcclusionGhostSourceMaterial());
 
@@ -1508,6 +1525,144 @@ public class CameraFollow : MonoBehaviour
         occlusionRenderersByComplexMesh.Remove(marker);
     }
 
+    private bool IsNearCameraHardHideActive()
+    {
+        if (!UsesScrollPath())
+            return false;
+
+        return ZoomCloseAmount <= nearCameraHardHideZoomCloseMax;
+    }
+
+    private void SyncNearCameraHardHide()
+    {
+        if (!IsNearCameraHardHideActive())
+        {
+            RestoreAllNearCameraHardHiddenRenderers();
+            return;
+        }
+
+        nearCameraHardHideTargetsScratch.Clear();
+        nearCameraComplexMeshHitScratch.Clear();
+
+        Vector3 cameraPosition = transform.position;
+        Vector3 cameraForward = localOcclusionCameraForward;
+        if (cameraForward.sqrMagnitude < 0.0001f)
+            cameraForward = transform.forward;
+
+        float releaseDistSq = nearCameraHardHideReleaseDistance * nearCameraHardHideReleaseDistance;
+        float hideDistSq = nearCameraHardHideDistance * nearCameraHardHideDistance;
+
+        for (int i = 0; i < occlusionMeshCandidates.Count; i++)
+        {
+            Renderer renderer = occlusionMeshCandidates[i];
+            if (renderer == null)
+                continue;
+
+            if (tim != null && renderer.transform.IsChildOf(tim.transform))
+                continue;
+
+            if (renderer.transform.IsChildOf(transform))
+                continue;
+
+            if (tim != null && tim.IsTransformPartOfCurrentGroundSupport(renderer.transform))
+                continue;
+
+            if (!RendererShouldNearCameraHardHide(renderer, cameraPosition, cameraForward, hideDistSq, releaseDistSq))
+                continue;
+
+            if (occlusionComplexMeshByRenderer.TryGetValue(renderer, out OcclusionComplexMeshMarker marker))
+                nearCameraComplexMeshHitScratch.Add(marker);
+            else
+                nearCameraHardHideTargetsScratch.Add(renderer);
+        }
+
+        foreach (OcclusionComplexMeshMarker marker in nearCameraComplexMeshHitScratch)
+        {
+            if (!occlusionRenderersByComplexMesh.TryGetValue(marker, out List<Renderer> group))
+                continue;
+
+            for (int i = 0; i < group.Count; i++)
+            {
+                Renderer groupedRenderer = group[i];
+                if (groupedRenderer != null)
+                    nearCameraHardHideTargetsScratch.Add(groupedRenderer);
+            }
+        }
+
+        if (nearCameraHardHiddenRenderers.Count > 0)
+        {
+            tempRestoreList.Clear();
+            foreach (KeyValuePair<Renderer, bool> entry in nearCameraHardHiddenRenderers)
+            {
+                if (entry.Key == null || nearCameraHardHideTargetsScratch.Contains(entry.Key))
+                    continue;
+
+                tempRestoreList.Add(entry.Key);
+            }
+
+            for (int i = 0; i < tempRestoreList.Count; i++)
+                RestoreNearCameraHardHiddenRenderer(tempRestoreList[i]);
+        }
+
+        foreach (Renderer renderer in nearCameraHardHideTargetsScratch)
+        {
+            if (renderer == null || nearCameraHardHiddenRenderers.ContainsKey(renderer))
+                continue;
+
+            if (proximityHiddenRenderers.ContainsKey(renderer))
+                RestoreProximityHiddenRenderer(renderer);
+
+            nearCameraHardHiddenRenderers[renderer] = renderer.enabled;
+            renderer.enabled = false;
+        }
+    }
+
+    private bool RendererShouldNearCameraHardHide(
+        Renderer renderer,
+        Vector3 cameraPosition,
+        Vector3 cameraForward,
+        float hideDistSq,
+        float releaseDistSq)
+    {
+        if (renderer == null)
+            return false;
+
+        bool alreadyHidden = nearCameraHardHiddenRenderers.ContainsKey(renderer);
+        float distSqLimit = alreadyHidden ? releaseDistSq : hideDistSq;
+
+        Vector3 toCenter = renderer.bounds.center - cameraPosition;
+        if (toCenter.sqrMagnitude > distSqLimit)
+            return false;
+
+        float forward = Vector3.Dot(toCenter, cameraForward);
+        if (forward < 0.05f || forward > nearCameraHardHideMaxForwardDepth)
+            return false;
+
+        return true;
+    }
+
+    private void RestoreNearCameraHardHiddenRenderer(Renderer renderer)
+    {
+        if (renderer != null && nearCameraHardHiddenRenderers.TryGetValue(renderer, out bool wasEnabled))
+            renderer.enabled = wasEnabled;
+
+        nearCameraHardHiddenRenderers.Remove(renderer);
+    }
+
+    private void RestoreAllNearCameraHardHiddenRenderers()
+    {
+        if (nearCameraHardHiddenRenderers.Count == 0)
+            return;
+
+        foreach (KeyValuePair<Renderer, bool> entry in nearCameraHardHiddenRenderers)
+        {
+            if (entry.Key != null)
+                entry.Key.enabled = entry.Value;
+        }
+
+        nearCameraHardHiddenRenderers.Clear();
+    }
+
     private void BuildFrameHiddenRenderersForOcclusionVolume()
     {
         frameHiddenRenderers.Clear();
@@ -1518,6 +1673,9 @@ public class CameraFollow : MonoBehaviour
         {
             Renderer renderer = occlusionMeshCandidates[i];
             if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy)
+                continue;
+
+            if (nearCameraHardHiddenRenderers.ContainsKey(renderer))
                 continue;
 
             if (ShouldExcludeRendererFromLocalOcclusion(renderer))
@@ -2361,6 +2519,7 @@ public class CameraFollow : MonoBehaviour
 
         proximityHiddenRenderers.Clear();
         ghostSwappedOriginalMaterials.Clear();
+        RestoreAllNearCameraHardHiddenRenderers();
         frameHiddenRenderers.Clear();
     }
 
