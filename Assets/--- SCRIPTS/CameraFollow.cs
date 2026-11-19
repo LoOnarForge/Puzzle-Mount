@@ -1376,9 +1376,13 @@ public class CameraFollow : MonoBehaviour
 
         if (timCubeController != null && timCubeController.MouseHitCube != null)
         {
-            Transform runodeRoot = timCubeController.MouseHitCube.transform;
-            if (renderer.transform == runodeRoot || renderer.transform.IsChildOf(runodeRoot))
-                return true;
+            RunodeMovement hitCube = timCubeController.MouseHitCube;
+            if (timCubeController.IsCubeRotatable(hitCube, timCubeController.MouseHitPoint))
+            {
+                Transform runodeRoot = hitCube.transform;
+                if (renderer.transform == runodeRoot || renderer.transform.IsChildOf(runodeRoot))
+                    return true;
+            }
         }
 
         Transform hoveredRoot = GetInteractableHoverRootForOcclusionExempt();
