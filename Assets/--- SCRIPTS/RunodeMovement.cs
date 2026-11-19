@@ -92,8 +92,13 @@ public class RunodeMovement : MonoBehaviour
 
         wasGrounded = isGrounded;
 
-        if (!codeMovementSuspended && !IsBusy && !isGrounded && TryGetFallTarget(out Vector3 fallTarget))
+        if (codeMovementSuspended || IsBusy || isGrounded)
+            return;
+
+        if (TryGetFallTarget(out Vector3 fallTarget))
             StartCoroutine(FallTo(fallTarget));
+        else if (transform.position.y > FallSearchMinY + 0.0001f)
+            StartCoroutine(FallTo(default, untilGrounded: true));
     }
 
     public void SetKinematic(bool kinematic)
@@ -206,12 +211,15 @@ public class RunodeMovement : MonoBehaviour
         int startCell = Mathf.FloorToInt(currentY);
         for (int cellY = startCell; cellY >= FallSearchMinY; cellY--)
         {
+            if (cellY >= currentY - 0.01f)
+                continue;
+
             Vector3 test = new Vector3(x, cellY, z);
             if (!IsGroundedAt(test))
                 continue;
 
             targetPosition = test;
-            return cellY < currentY - 0.01f;
+            return true;
         }
 
         targetPosition = default;
@@ -306,7 +314,7 @@ public class RunodeMovement : MonoBehaviour
             runodeCube.RefreshCubeAndAdjacentConnections();
     }
 
-    private IEnumerator FallTo(Vector3 targetPosition)
+    private IEnumerator FallTo(Vector3 targetPosition, bool untilGrounded = false)
     {
         if (runodeCube != null)
         {
@@ -326,29 +334,34 @@ public class RunodeMovement : MonoBehaviour
             Mathf.Round(transform.position.z));
         transform.position = startPos;
 
-        targetPosition = new Vector3(startPos.x, Mathf.Round(targetPosition.y), startPos.z);
+        if (!untilGrounded)
+            targetPosition = new Vector3(startPos.x, Mathf.Round(targetPosition.y), startPos.z);
 
         float fallVelocity = 0f;
         float slip = isSlipping ? Mathf.Max(slipSpeedMultiplier, 0.01f) : 1f;
         float acceleration = fallAcceleration * slip;
         float speedCap = maxFallSpeed * slip;
-        float targetY = targetPosition.y;
+        float targetY = untilGrounded ? FallSearchMinY : targetPosition.y;
 
-        while (transform.position.y > targetY + 0.0001f)
+        while (untilGrounded
+            ? !CheckGroundedWithRaycast() && transform.position.y > FallSearchMinY + 0.0001f
+            : transform.position.y > targetY + 0.0001f)
         {
             float dt = Time.deltaTime;
             fallVelocity = Mathf.Min(fallVelocity + acceleration * dt, speedCap);
 
             float newY = transform.position.y - fallVelocity * dt;
-            if (newY <= targetY)
+            if (!untilGrounded && newY <= targetY)
                 newY = targetY;
+            else if (untilGrounded && newY < FallSearchMinY)
+                newY = FallSearchMinY;
 
             transform.position = new Vector3(startPos.x, newY, startPos.z);
 
             yield return null;
         }
 
-        ApplyGridPosition(targetPosition);
+        ApplyGridPosition(untilGrounded ? transform.position : targetPosition);
         isFalling = false;
 
         if (runodeCube != null)
