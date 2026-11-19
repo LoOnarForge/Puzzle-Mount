@@ -248,6 +248,11 @@ public class CameraFollow : MonoBehaviour
 #endif
     private readonly Dictionary<Renderer, Material[]> ghostSwappedOriginalMaterials = new Dictionary<Renderer, Material[]>();
     private readonly Dictionary<Renderer, Transform> occlusionPreserveAnchorByRenderer = new Dictionary<Renderer, Transform>();
+    private readonly Vector3[] occlusionBesideTimFootprintScratch = new Vector3[5];
+    private bool occlusionBesideTimFrameCacheValid;
+    private Vector3 occlusionBesideTimPosition;
+    private Vector3 occlusionBesideTimCameraAxis;
+    private float occlusionBesideTimCameraSpan;
     private MaterialPropertyBlock occlusionGhostPropertyBlock;
     private Material deviceGhostSpriteMaterialRuntime;
     private static readonly int GhostOpacityShaderId = Shader.PropertyToID("_GhostOpacity");
@@ -1344,10 +1349,21 @@ public class CameraFollow : MonoBehaviour
         if (RendererIsOcclusionExemptWhileInteractivelyHovered(renderer))
             return true;
 
-        if (RendererUsesClickableOcclusionSlab(renderer) && !DeviceRendererIsBehindTimFromCamera(renderer))
-            return true;
-
         return false;
+    }
+
+    private bool ShouldExcludeBesideTimNotOnTimCameraLine(Renderer renderer)
+    {
+        if (renderer == null)
+            return false;
+
+        if (occlusionComplexMeshByRenderer.ContainsKey(renderer))
+            return false;
+
+        if (RendererUsesClickableOcclusionSlab(renderer))
+            return !DeviceRendererIsBehindTimFromCamera(renderer);
+
+        return !RendererBoundsBlocksTimCameraLine(renderer);
     }
 
     private bool RendererIsOcclusionExemptWhileInteractivelyHovered(Renderer renderer)
@@ -1492,6 +1508,7 @@ public class CameraFollow : MonoBehaviour
     {
         frameHiddenRenderers.Clear();
         occlusionComplexMeshHitScratch.Clear();
+        RefreshOcclusionBesideTimFrameCache();
 
         for (int i = 0; i < occlusionMeshCandidates.Count; i++)
         {
@@ -1503,6 +1520,9 @@ public class CameraFollow : MonoBehaviour
                 continue;
 
             if (!RendererIntersectsLocalOcclusionVolume(renderer))
+                continue;
+
+            if (ShouldExcludeBesideTimNotOnTimCameraLine(renderer))
                 continue;
 
             if (occlusionComplexMeshByRenderer.TryGetValue(renderer, out OcclusionComplexMeshMarker marker))
@@ -1933,6 +1953,8 @@ public class CameraFollow : MonoBehaviour
     private const string DecorationsLayerName = "Decorations";
     private const float DeviceOcclusionSlabForwardMin = 0.15f;
     private const float DeviceOcclusionSlabLateralMax = 0.75f;
+    private const float OcclusionBesideTimForwardMin = 0.15f;
+    private const float OcclusionBesideTimLateralMax = 1.45f;
     private int runodesLayer = -1;
     private int decorationsLayer = -1;
 
@@ -1993,35 +2015,94 @@ public class CameraFollow : MonoBehaviour
         return null;
     }
 
+    private void RefreshOcclusionBesideTimFrameCache()
+    {
+        occlusionBesideTimFrameCacheValid = false;
+
+        Transform timTransform = tim != null ? tim.transform : timObject;
+        if (timTransform == null)
+            return;
+
+        occlusionBesideTimPosition = timTransform.position;
+        Vector3 timToCamera = transform.position - occlusionBesideTimPosition;
+        timToCamera.y = 0f;
+        occlusionBesideTimCameraSpan = timToCamera.magnitude;
+        if (occlusionBesideTimCameraSpan < 0.01f)
+            return;
+
+        occlusionBesideTimCameraAxis = timToCamera / occlusionBesideTimCameraSpan;
+        occlusionBesideTimFrameCacheValid = true;
+    }
+
     private bool DeviceRendererIsBehindTimFromCamera(Renderer renderer)
     {
         Transform anchor = GetDeviceOcclusionSlabAnchor(renderer);
         if (anchor == null)
             return false;
 
-        Transform timTransform = tim != null ? tim.transform : timObject;
-        if (timTransform == null)
+        if (!occlusionBesideTimFrameCacheValid)
             return false;
 
-        Vector3 timPosition = timTransform.position;
-        Vector3 cameraPosition = transform.position;
-
-        Vector3 timToCamera = cameraPosition - timPosition;
-        timToCamera.y = 0f;
-        float span = timToCamera.magnitude;
-        if (span < 0.01f)
-            return false;
-
-        Vector3 axis = timToCamera / span;
-        Vector3 offset = anchor.position - timPosition;
+        Vector3 offset = anchor.position - occlusionBesideTimPosition;
         offset.y = 0f;
 
-        float forward = Vector3.Dot(offset, axis);
-        if (forward <= DeviceOcclusionSlabForwardMin || forward >= span)
+        float forward = Vector3.Dot(offset, occlusionBesideTimCameraAxis);
+        if (forward <= DeviceOcclusionSlabForwardMin || forward >= occlusionBesideTimCameraSpan)
             return false;
 
-        Vector3 lateralOffset = offset - axis * forward;
+        Vector3 lateralOffset = offset - occlusionBesideTimCameraAxis * forward;
         return lateralOffset.magnitude <= DeviceOcclusionSlabLateralMax;
+    }
+
+    private void FillRendererBoundsFootprintXZ(Renderer renderer)
+    {
+        Bounds bounds = renderer.bounds;
+        Vector3 center = bounds.center;
+        Vector3 extents = bounds.extents;
+        float y = center.y;
+
+        occlusionBesideTimFootprintScratch[0] = center;
+        occlusionBesideTimFootprintScratch[1] = new Vector3(center.x - extents.x, y, center.z - extents.z);
+        occlusionBesideTimFootprintScratch[2] = new Vector3(center.x + extents.x, y, center.z - extents.z);
+        occlusionBesideTimFootprintScratch[3] = new Vector3(center.x - extents.x, y, center.z + extents.z);
+        occlusionBesideTimFootprintScratch[4] = new Vector3(center.x + extents.x, y, center.z + extents.z);
+    }
+
+    private bool RendererBoundsBlocksTimCameraLine(Renderer renderer)
+    {
+        if (renderer == null)
+            return false;
+
+        if (!occlusionBesideTimFrameCacheValid)
+            return true;
+
+        FillRendererBoundsFootprintXZ(renderer);
+
+        float minForward = float.MaxValue;
+        float maxForward = float.MinValue;
+        float minLateral = float.MaxValue;
+
+        for (int i = 0; i < occlusionBesideTimFootprintScratch.Length; i++)
+        {
+            Vector3 offset = occlusionBesideTimFootprintScratch[i] - occlusionBesideTimPosition;
+            offset.y = 0f;
+
+            float forward = Vector3.Dot(offset, occlusionBesideTimCameraAxis);
+            if (forward < minForward)
+                minForward = forward;
+            if (forward > maxForward)
+                maxForward = forward;
+
+            Vector3 lateralOffset = offset - occlusionBesideTimCameraAxis * forward;
+            float lateral = lateralOffset.magnitude;
+            if (lateral < minLateral)
+                minLateral = lateral;
+        }
+
+        if (maxForward <= OcclusionBesideTimForwardMin || minForward >= occlusionBesideTimCameraSpan)
+            return false;
+
+        return minLateral <= OcclusionBesideTimLateralMax;
     }
 
     private bool RendererUsesClickableOcclusionSlab(Renderer renderer)
