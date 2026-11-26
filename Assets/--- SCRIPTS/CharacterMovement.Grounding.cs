@@ -22,6 +22,8 @@ public partial class CharacterMovement
     private bool airborneDeathPending;
     private readonly List<Collider> groundColliderScratch = new List<Collider>();
     private readonly List<Transform> currentGroundSupports = new List<Transform>();
+    private readonly List<Transform> currentGroundSupportRoots = new List<Transform>();
+    private bool groundSupportRootsResolved;
 
     private void InitGroundProbe()
     {
@@ -36,6 +38,8 @@ public partial class CharacterMovement
         bool groundedContact = EvaluateGroundContact();
 
         currentGroundSupports.Clear();
+        currentGroundSupportRoots.Clear();
+        groundSupportRootsResolved = false;
         if (groundedContact)
             CollectGroundSupportTransforms(currentGroundSupports);
 
@@ -80,6 +84,17 @@ public partial class CharacterMovement
         if (candidate == null || currentGroundSupports.Count == 0)
             return false;
 
+        if (!groundSupportRootsResolved)
+        {
+            currentGroundSupportRoots.Clear();
+            for (int i = 0; i < currentGroundSupports.Count; i++)
+            {
+                Transform support = currentGroundSupports[i];
+                currentGroundSupportRoots.Add(support != null ? ResolveGroundSupportRoot(support) : null);
+            }
+            groundSupportRootsResolved = true;
+        }
+
         for (int i = 0; i < currentGroundSupports.Count; i++)
         {
             Transform support = currentGroundSupports[i];
@@ -93,7 +108,7 @@ public partial class CharacterMovement
                 return true;
             }
 
-            Transform supportRoot = ResolveGroundSupportRoot(support);
+            Transform supportRoot = currentGroundSupportRoots[i];
             if (supportRoot != null && (candidate == supportRoot || candidate.IsChildOf(supportRoot)))
                 return true;
         }

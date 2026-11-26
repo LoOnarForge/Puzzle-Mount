@@ -77,6 +77,9 @@ internal static class PrefabPlacementGridSnap
 
     private static void OnChangesPublished(ref ObjectChangeEventStream stream)
     {
+        if (!PrefabPlacementGridSnapSettings.instance.SnapPlacedPrefabsToIntegerGrid)
+            return;
+
         if (isApplyingSnap || EditorApplication.isPlayingOrWillChangePlaymode || !IsAssetPrefabDropPending())
             return;
 

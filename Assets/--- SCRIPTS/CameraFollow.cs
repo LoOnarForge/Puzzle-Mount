@@ -1,6 +1,7 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 using UnityEngine.Serialization;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
@@ -142,6 +143,13 @@ public class CameraFollow : MonoBehaviour
     public Key inspectionToggleKey = Key.Tab;
     public float rotationCooldown = 0.25f;
 
+    [Header("X-Ray Silhouette (Test)")]
+    [Tooltip("Draw an X-ray silhouette over parts of Tim hidden behind walls, stairs, or rocks.")]
+    public bool enableXRaySilhouette = true;
+    public Color xRayFillColor = new Color(0.2f, 0.75f, 1f, 0.25f);
+    public Color xRayRimColor = new Color(0.45f, 0.92f, 1f, 0.9f);
+    [Range(0.5f, 6f)] public float xRayRimPower = 2.2f;
+
     public bool IsInspectionMode => isInspectionMode;
     public int CurrentAngleIndex => currentAngleIndex;
 
@@ -174,7 +182,9 @@ public class CameraFollow : MonoBehaviour
 
     private Vector3 velocity = Vector3.zero;
     private CharacterMovement tim;
+    /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
     private TimCubeController timCubeController;
+    */
     private Camera actionCamera;
     private float lastRotationTime;
     
@@ -231,10 +241,35 @@ public class CameraFollow : MonoBehaviour
     private static readonly int[] LocalOcclusionFarFaceCornerA = { 0, 1, 3, 2 };
     private static readonly int[] LocalOcclusionFarFaceCornerB = { 1, 3, 2, 0 };
 
+    private struct OcclusionRendererCache
+    {
+        public Renderer renderer;
+        public Transform transform;
+        public MeshFilter meshFilter;
+        public bool isTemporarilyExcludedRunodeOrDevice;
+        /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+        public Transform preserveAnchor;
+        public bool hasCandidatePreserveAnchor;
+        */
+        public bool isMeshRenderer;
+        /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+        public bool isSpriteRenderer;
+        public bool isRunode;
+        */
+        public bool isDecoration;
+        /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+        public bool usesClickableSlab;
+        public bool usesDeviceGhost;
+        */
+    }
+
     private LineRenderer[] volumeEdgeLines;
     private Material volumeLineMaterial;
+    private bool volumeLinesCurrentlyVisible;
     private readonly Vector3[] volumeCorners = new Vector3[8];
+#if false // Legacy overlap-box occlusion
     private readonly Collider[] overlapColliders = new Collider[64];
+#endif
     private readonly Vector3[] localOcclusionNearCorners = new Vector3[4];
     private readonly Vector3[] localOcclusionFarCorners = new Vector3[4];
     private readonly Plane[] occlusionClipPlanes = new Plane[OcclusionHullPlaneCount];
@@ -249,7 +284,8 @@ public class CameraFollow : MonoBehaviour
     private Vector3 localOcclusionHorizAimDir;
     private Vector3 localOcclusionHorizRight;
 
-    private readonly List<Renderer> occlusionMeshCandidates = new List<Renderer>();
+    private readonly List<OcclusionRendererCache> occlusionMeshCandidates = new List<OcclusionRendererCache>();
+    private readonly Dictionary<Renderer, OcclusionRendererCache> occlusionRendererCacheByRenderer = new Dictionary<Renderer, OcclusionRendererCache>();
     private readonly Dictionary<Renderer, ShadowCastingMode> proximityHiddenRenderers = new Dictionary<Renderer, ShadowCastingMode>();
     private readonly HashSet<Renderer> frameHiddenRenderers = new HashSet<Renderer>();
     private readonly Dictionary<Renderer, OcclusionComplexMeshMarker> occlusionComplexMeshByRenderer = new Dictionary<Renderer, OcclusionComplexMeshMarker>();
@@ -263,19 +299,59 @@ public class CameraFollow : MonoBehaviour
     private readonly Dictionary<Renderer, bool> nearCameraHardHiddenRenderers = new Dictionary<Renderer, bool>();
     private readonly HashSet<Renderer> nearCameraHardHideTargetsScratch = new HashSet<Renderer>();
     private readonly HashSet<OcclusionComplexMeshMarker> nearCameraComplexMeshHitScratch = new HashSet<OcclusionComplexMeshMarker>();
-    private readonly Dictionary<Renderer, Transform> occlusionPreserveAnchorByRenderer = new Dictionary<Renderer, Transform>();
+    private readonly List<Material> sharedMaterialsScratch = new List<Material>();
     private readonly Vector3[] occlusionBesideTimFootprintScratch = new Vector3[5];
     private bool occlusionBesideTimFrameCacheValid;
     private Vector3 occlusionBesideTimPosition;
     private Vector3 occlusionBesideTimCameraAxis;
     private float occlusionBesideTimCameraSpan;
+    private bool occlusionFrameHasFeetReference;
+    private float occlusionFrameFeetMaxAllowedY;
+    /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+    private RunodeMovement occlusionFrameActivePushRunode;
+    private Transform occlusionFrameActivePushRunodeTransform;
+    private Transform occlusionFramePushableRunodeTransform;
+    private bool occlusionFrameHoveredRotatableRunodeEvaluated;
+    private Transform occlusionFrameHoveredRotatableRunodeTransform;
+    private Transform occlusionFrameHoveredInteractableRoot;
+    */
+    private bool occlusionFrameTimToCameraValid;
+    private Vector3 occlusionFrameTimPosition;
+    private Vector3 occlusionFrameTimToCameraDirection;
+    private float occlusionFrameTimToCameraSpan;
+    private float occlusionFrameGhostFullUntil;
+    private float occlusionFrameGhostGoneFrom;
+    /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+    private Material lastSyncedDeviceGhostSource;
+    private bool hasSyncedDeviceGhostTint;
+    private Color lastSyncedDeviceGhostTint;
+    private bool hasSyncedDeviceGhostLightInfluence;
+    private float lastSyncedDeviceGhostLightInfluence;
+    private bool hasSyncedDeviceGhostRimColor;
+    private Color lastSyncedDeviceGhostRimColor;
+    private bool hasSyncedDeviceGhostRimPower;
+    private float lastSyncedDeviceGhostRimPower;
+    */
     private MaterialPropertyBlock occlusionGhostPropertyBlock;
+    /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
     private Material deviceGhostSpriteMaterialRuntime;
+    */
     private static readonly int GhostOpacityShaderId = Shader.PropertyToID("_GhostOpacity");
+    /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
     private static readonly int GhostTintColorId = Shader.PropertyToID("_TintColor");
     private static readonly int GhostLightInfluenceId = Shader.PropertyToID("_LightInfluence");
     private static readonly int GhostRimColorId = Shader.PropertyToID("_RimColor");
     private static readonly int GhostRimPowerId = Shader.PropertyToID("_RimPower");
+    */
+    private static readonly int TimCutoutEnabledShaderId = Shader.PropertyToID("_TimCutoutEnabled");
+    private static readonly int XRayFillColorId = Shader.PropertyToID("_FillColor");
+    private static readonly int XRayRimColorId = Shader.PropertyToID("_RimColor");
+    private static readonly int XRayRimPowerId = Shader.PropertyToID("_RimPower");
+    private const string XRayShaderName = "Custom/TimXRaySilhouette";
+
+    private Material xRayMaterial;
+    private TimXRaySilhouettePass xRayPass;
+    private readonly List<Renderer> timXRayRenderers = new List<Renderer>();
 
     private float DampingTime => Mathf.Lerp(0.35f, 0.02f, cameraResponsiveness);
     private float RotationLerpSpeed => Mathf.Lerp(2f, 20f, cameraResponsiveness);
@@ -284,6 +360,8 @@ public class CameraFollow : MonoBehaviour
     {
         actionCamera = GetComponent<Camera>();
         runodesLayer = LayerMask.NameToLayer(RunodesLayerName);
+        devicesLayer = LayerMask.NameToLayer(DevicesLayerName);
+        decorationsLayer = LayerMask.NameToLayer(DecorationsLayerName);
         occlusionGhostPropertyBlock = new MaterialPropertyBlock();
     }
 
@@ -309,19 +387,29 @@ public class CameraFollow : MonoBehaviour
         return best;
     }
 
+    private void OnEnable()
+    {
+        RenderPipelineManager.beginCameraRendering += OnBeginCameraRendering;
+    }
+
     private void OnDisable()
     {
+        RenderPipelineManager.beginCameraRendering -= OnBeginCameraRendering;
         RestoreAllHiddenMeshes();
         SetVolumeLinesVisible(false);
-        Shader.SetGlobalFloat(Shader.PropertyToID("_TimCutoutEnabled"), 0f);
+        Shader.SetGlobalFloat(TimCutoutEnabledShaderId, 0f);
     }
 
     private void OnDestroy()
     {
         if (volumeLineMaterial != null)
             Destroy(volumeLineMaterial);
+        /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
         if (deviceGhostSpriteMaterialRuntime != null)
             Destroy(deviceGhostSpriteMaterialRuntime);
+        */
+        if (xRayMaterial != null)
+            CoreUtils.Destroy(xRayMaterial);
     }
 
     private void OnDrawGizmos()
@@ -395,13 +483,16 @@ public class CameraFollow : MonoBehaviour
     private void Start()
     {
         tim = FindAnyObjectByType<CharacterMovement>();
+        /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
         timCubeController = FindAnyObjectByType<TimCubeController>();
+        */
         if (useScrollPathMarkers)
             TryBuildScrollPathFromMarkers();
 
         scrollStopIndex = FindDefaultStopOnScrollPath();
         ApplyScrollStop(scrollStopIndex);
         CacheOcclusionMeshCandidates();
+        CacheTimXRayRenderers();
         RestoreAllHiddenMeshes();
     }
 
@@ -954,7 +1045,7 @@ public class CameraFollow : MonoBehaviour
     private void CacheOcclusionMeshCandidates()
     {
         occlusionMeshCandidates.Clear();
-        occlusionPreserveAnchorByRenderer.Clear();
+        occlusionRendererCacheByRenderer.Clear();
         int layerMask = occlusionHideLayers.value;
         if (layerMask == 0)
             return;
@@ -969,38 +1060,148 @@ public class CameraFollow : MonoBehaviour
             if (!RendererIsOnOcclusionLayer(renderer.gameObject, layerMask))
                 continue;
 
-            if (tim != null && renderer.transform.IsChildOf(tim.transform))
+            Transform rendererTransform = renderer.transform;
+            if (tim != null && rendererTransform.IsChildOf(tim.transform))
                 continue;
 
-            if (renderer.transform.IsChildOf(transform))
+            if (rendererTransform.IsChildOf(transform))
                 continue;
 
-            occlusionMeshCandidates.Add(renderer);
-            occlusionPreserveAnchorByRenderer[renderer] = ResolveOcclusionPreserveAnchor(renderer);
+            // Temporarily exclude Runodes and Devices from occlusion.
+            if (RendererIsTemporarilyExcludedRunodeOrDevice(renderer))
+                continue;
+
+            OcclusionRendererCache cache = BuildOcclusionRendererCache(renderer, includeCandidatePreserveAnchor: true);
+            occlusionMeshCandidates.Add(cache);
+            occlusionRendererCacheByRenderer[renderer] = cache;
         }
     }
 
-    private Transform ResolveOcclusionPreserveAnchor(Renderer renderer)
+    private OcclusionRendererCache BuildOcclusionRendererCache(Renderer renderer, bool includeCandidatePreserveAnchor)
     {
-        if (renderer == null)
-            return null;
+        bool isMeshRenderer = renderer is MeshRenderer;
+        MeshFilter meshFilter = null;
+        if (isMeshRenderer)
+            renderer.TryGetComponent(out meshFilter);
 
-        if (RendererBelongsToRunode(renderer))
+        bool isTemporarilyExcludedRunodeOrDevice = !includeCandidatePreserveAnchor
+            && RendererIsTemporarilyExcludedRunodeOrDevice(renderer);
+        bool isDecoration = RendererBelongsToDecorations(renderer);
+
+        /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+        bool isRunode = RendererBelongsToRunode(renderer);
+
+        ActivatorOutlineHighlight outlineHighlight = null;
+        bool outlineChecked = false;
+
+        Transform preserveAnchor = null;
+        if (includeCandidatePreserveAnchor)
         {
-            RunodeMovement runode = renderer.GetComponentInParent<RunodeMovement>();
-            if (runode != null)
-                return runode.transform;
+            if (isRunode)
+            {
+                RunodeMovement runode = renderer.GetComponentInParent<RunodeMovement>();
+                if (runode != null)
+                    preserveAnchor = runode.transform;
+            }
+
+            if (preserveAnchor == null)
+            {
+                outlineHighlight = renderer.GetComponentInParent<ActivatorOutlineHighlight>();
+                outlineChecked = true;
+                if (outlineHighlight != null)
+                    preserveAnchor = outlineHighlight.transform;
+                else
+                {
+                    DeviceHighlight deviceHighlight = renderer.GetComponentInParent<DeviceHighlight>();
+                    if (deviceHighlight != null)
+                        preserveAnchor = deviceHighlight.transform;
+                }
+            }
         }
 
-        ActivatorOutlineHighlight outlineHighlight = renderer.GetComponentInParent<ActivatorOutlineHighlight>();
-        if (outlineHighlight != null)
-            return outlineHighlight.transform;
+        bool usesClickableSlab = isRunode;
+        if (!usesClickableSlab)
+        {
+            if (!outlineChecked)
+                outlineHighlight = renderer.GetComponentInParent<ActivatorOutlineHighlight>();
+            usesClickableSlab = outlineHighlight != null;
+        }
 
-        DeviceHighlight deviceHighlight = renderer.GetComponentInParent<DeviceHighlight>();
-        if (deviceHighlight != null)
-            return deviceHighlight.transform;
+        bool usesDeviceGhost = renderer.GetComponentInParent<OcclusionDeviceMeshMarker>() != null;
+        */
 
-        return null;
+        return new OcclusionRendererCache
+        {
+            renderer = renderer,
+            transform = renderer.transform,
+            meshFilter = meshFilter,
+            isTemporarilyExcludedRunodeOrDevice = isTemporarilyExcludedRunodeOrDevice,
+            /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+            preserveAnchor = preserveAnchor,
+            hasCandidatePreserveAnchor = includeCandidatePreserveAnchor,
+            */
+            isMeshRenderer = isMeshRenderer,
+            /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+            isSpriteRenderer = renderer is SpriteRenderer,
+            isRunode = isRunode,
+            */
+            isDecoration = isDecoration
+            /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+            usesClickableSlab = usesClickableSlab,
+            usesDeviceGhost = usesDeviceGhost
+            */
+        };
+    }
+
+    private OcclusionRendererCache GetOrCreateOcclusionRendererCache(Renderer renderer)
+    {
+        if (occlusionRendererCacheByRenderer.TryGetValue(renderer, out OcclusionRendererCache cached))
+            return cached;
+
+        OcclusionRendererCache created = BuildOcclusionRendererCache(renderer, includeCandidatePreserveAnchor: false);
+        occlusionRendererCacheByRenderer[renderer] = created;
+        return created;
+    }
+
+    private void RefreshOcclusionFrameContext()
+    {
+        occlusionFrameHasFeetReference = occlusionFeetReference != null;
+        occlusionFrameFeetMaxAllowedY = occlusionFrameHasFeetReference
+            ? occlusionFeetReference.position.y + OcclusionBelowFeetMaxYMargin
+            : 0f;
+
+        /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+        occlusionFrameActivePushRunode = GetActivePushOcclusionExemptRunode();
+        occlusionFrameActivePushRunodeTransform = occlusionFrameActivePushRunode != null
+            ? occlusionFrameActivePushRunode.transform
+            : null;
+        occlusionFramePushableRunodeTransform = timCubeController != null && timCubeController.PushableRunode != null
+            ? timCubeController.PushableRunode.transform
+            : null;
+
+        occlusionFrameHoveredRotatableRunodeEvaluated = false;
+        occlusionFrameHoveredRotatableRunodeTransform = null;
+        occlusionFrameHoveredInteractableRoot = GetInteractableHoverRootForOcclusionExempt();
+        */
+
+        occlusionFrameGhostFullUntil = Mathf.Clamp01(ghostOcclusionFullUntilAlongTimToCam);
+        occlusionFrameGhostGoneFrom = Mathf.Max(
+            occlusionFrameGhostFullUntil + 0.01f,
+            Mathf.Clamp01(ghostOcclusionGoneFromAlongTimToCam));
+
+        occlusionFrameTimToCameraValid = false;
+        Transform timTransform = tim != null ? tim.transform : timObject;
+        if (timTransform != null)
+        {
+            occlusionFrameTimPosition = timTransform.position;
+            Vector3 toCamera = transform.position - occlusionFrameTimPosition;
+            occlusionFrameTimToCameraSpan = toCamera.magnitude;
+            if (occlusionFrameTimToCameraSpan >= 0.001f)
+            {
+                occlusionFrameTimToCameraDirection = toCamera / occlusionFrameTimToCameraSpan;
+                occlusionFrameTimToCameraValid = true;
+            }
+        }
     }
 
     private void UpdateLocalCameraOcclusionMeshHide()
@@ -1022,9 +1223,9 @@ public class CameraFollow : MonoBehaviour
         if (occlusionMeshCandidates.Count == 0)
             CacheOcclusionMeshCandidates();
 
+        RefreshOcclusionFrameContext();
         SyncNearCameraHardHide();
         BuildFrameHiddenRenderersForOcclusionVolume();
-        SyncDeviceGhostSpriteMaterialFromSource(GetDeviceOcclusionGhostSourceMaterial());
 
         if (showVolumeBox)
             DrawLocalOcclusionWireframePlayMode();
@@ -1046,16 +1247,28 @@ public class CameraFollow : MonoBehaviour
                 RestoreProximityHiddenRenderer(tempRestoreList[i]);
         }
 
+        /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+        bool syncedDeviceGhostSpriteThisFrame = false;
+        */
         foreach (Renderer renderer in frameHiddenRenderers)
         {
             if (renderer == null)
                 continue;
 
-            if (proximityHiddenRenderers.ContainsKey(renderer))
-                TryRefreshOcclusionGhostMaterialIfNeeded(renderer);
+            OcclusionRendererCache cache = GetOrCreateOcclusionRendererCache(renderer);
+            /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+            if (!syncedDeviceGhostSpriteThisFrame && cache.isSpriteRenderer && cache.usesDeviceGhost)
+            {
+                SyncDeviceGhostSpriteMaterialFromSource(GetDeviceOcclusionGhostSourceMaterial());
+                syncedDeviceGhostSpriteThisFrame = true;
+            }
+            */
 
-            EnsureOcclusionTrackingStarted(renderer);
-            ApplyOcclusionGhostOpacityToRenderer(renderer);
+            if (proximityHiddenRenderers.ContainsKey(renderer))
+                TryRefreshOcclusionGhostMaterialIfNeeded(in cache);
+
+            EnsureOcclusionTrackingStarted(in cache);
+            ApplyOcclusionGhostOpacityToRenderer(in cache);
         }
     }
 
@@ -1198,24 +1411,21 @@ public class CameraFollow : MonoBehaviour
         return plane;
     }
 
-    private bool RendererIntersectsLocalOcclusionVolume(Renderer renderer)
+    private bool RendererIntersectsLocalOcclusionVolume(in OcclusionRendererCache cache, Bounds worldBounds)
     {
-        Bounds worldBounds = renderer.bounds;
-        if (!occlusionHullBounds.Intersects(worldBounds))
-            return false;
-
-        TryExtractRendererObb(renderer, worldBounds, out Vector3 obbCenter, out Vector3 obbExtents);
+        TryExtractRendererObb(in cache, worldBounds, out Vector3 obbCenter, out Vector3 obbExtents);
         return ObbIntersectsOcclusionHull(obbCenter, obbExtents);
     }
 
-    private void TryExtractRendererObb(Renderer renderer, Bounds worldBoundsFallback, out Vector3 center, out Vector3 extents)
+    private void TryExtractRendererObb(in OcclusionRendererCache cache, Bounds worldBoundsFallback, out Vector3 center, out Vector3 extents)
     {
-        if (!renderer.isPartOfStaticBatch
-            && renderer is MeshRenderer
-            && renderer.TryGetComponent(out MeshFilter meshFilter)
-            && meshFilter.sharedMesh != null)
+        Renderer renderer = cache.renderer;
+        if (cache.isMeshRenderer
+            && !renderer.isPartOfStaticBatch
+            && cache.meshFilter != null
+            && cache.meshFilter.sharedMesh != null)
         {
-            Bounds localBounds = meshFilter.sharedMesh.bounds;
+            Bounds localBounds = cache.meshFilter.sharedMesh.bounds;
             Matrix4x4 localToWorld = renderer.localToWorldMatrix;
 
             Vector3 col0 = localToWorld.GetColumn(0);
@@ -1294,10 +1504,11 @@ public class CameraFollow : MonoBehaviour
             for (int j = 0; j < OcclusionHullUniqueEdgeDirectionCount; j++)
             {
                 Vector3 cross = Vector3.Cross(obbAxis, occlusionEdgeDirections[j]);
-                if (cross.sqrMagnitude < MinOcclusionAxisMagnitudeSq)
+                float crossSqrMag = cross.sqrMagnitude;
+                if (crossSqrMag < MinOcclusionAxisMagnitudeSq)
                     continue;
 
-                Vector3 axis = cross.normalized;
+                Vector3 axis = cross / Mathf.Sqrt(crossSqrMag);
                 float obbCenterProj = Vector3.Dot(axis, obbCenter);
                 float obbRadius =
                     Mathf.Abs(Vector3.Dot(axis, ax0)) * obbExtents.x
@@ -1348,30 +1559,49 @@ public class CameraFollow : MonoBehaviour
         return false;
     }
 
-    private bool ShouldExcludeRendererFromLocalOcclusion(Renderer renderer)
+    private bool ShouldExcludeRendererFromLocalOcclusion(in OcclusionRendererCache cache, Bounds worldBounds)
     {
-        if (renderer == null)
+        if (cache.renderer == null)
             return true;
 
-        if (tim != null && tim.IsTransformPartOfCurrentGroundSupport(renderer.transform))
+        if (occlusionFrameHasFeetReference && worldBounds.max.y <= occlusionFrameFeetMaxAllowedY)
             return true;
 
-        if (occlusionFeetReference != null)
-        {
-            float feetY = occlusionFeetReference.position.y;
-            if (renderer.bounds.max.y <= feetY + OcclusionBelowFeetMaxYMargin)
-                return true;
-        }
+        return ShouldExcludeRendererFromLocalOcclusionWithoutFeet(in cache);
+    }
 
-        if (RendererIsOcclusionExemptForActivePush(renderer))
+    private bool ShouldExcludeRendererFromLocalOcclusion(in OcclusionRendererCache cache)
+    {
+        if (cache.renderer == null)
             return true;
 
-        if (RendererIsOcclusionExemptWhileInteractivelyHovered(renderer))
+        if (occlusionFrameHasFeetReference && cache.renderer.bounds.max.y <= occlusionFrameFeetMaxAllowedY)
             return true;
+
+        return ShouldExcludeRendererFromLocalOcclusionWithoutFeet(in cache);
+    }
+
+    private bool ShouldExcludeRendererFromLocalOcclusionWithoutFeet(in OcclusionRendererCache cache)
+    {
+        if (tim != null && tim.IsTransformPartOfCurrentGroundSupport(cache.transform))
+            return true;
+
+        /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+        if (occlusionFramePushableRunodeTransform != null
+            && TransformIsUnderRoot(cache.transform, occlusionFramePushableRunodeTransform))
+            return true;
+
+        if (RendererIsOcclusionExemptForActivePush(in cache))
+            return true;
+
+        if (RendererIsOcclusionExemptWhileInteractivelyHovered(in cache))
+            return true;
+        */
 
         return false;
     }
 
+    /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
     private RunodeMovement GetActivePushOcclusionExemptRunode()
     {
         if (timCubeController == null)
@@ -1396,69 +1626,82 @@ public class CameraFollow : MonoBehaviour
         return null;
     }
 
-    private static bool RendererIsUnderRunodeRoot(Renderer renderer, Transform runodeRoot)
+    private static bool TransformIsUnderRoot(Transform candidateTransform, Transform root)
     {
-        if (renderer == null || runodeRoot == null)
+        if (candidateTransform == null || root == null)
             return false;
 
-        return renderer.transform == runodeRoot || renderer.transform.IsChildOf(runodeRoot);
+        return candidateTransform == root || candidateTransform.IsChildOf(root);
     }
 
-    private bool RendererIsOcclusionExemptForActivePush(Renderer renderer)
+    private bool RendererIsOcclusionExemptForActivePush(in OcclusionRendererCache cache)
     {
-        RunodeMovement pushed = GetActivePushOcclusionExemptRunode();
-        if (pushed == null)
+        if (occlusionFrameActivePushRunodeTransform == null)
             return false;
 
-        return RendererIsUnderRunodeRoot(renderer, pushed.transform);
+        return TransformIsUnderRoot(cache.transform, occlusionFrameActivePushRunodeTransform);
+    }
+    */
+
+    private bool ShouldExcludeBesideTimNotOnTimCameraLine(in OcclusionRendererCache cache, Bounds worldBounds)
+    {
+        if (cache.renderer == null)
+            return false;
+
+        if (occlusionComplexMeshByRenderer.ContainsKey(cache.renderer))
+            return false;
+
+        /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+        if (cache.usesClickableSlab)
+            return !DeviceRendererIsBehindTimFromCamera(in cache);
+        */
+
+        return !RendererBoundsBlocksTimCameraLine(worldBounds);
     }
 
-    private bool ShouldExcludeBesideTimNotOnTimCameraLine(Renderer renderer)
+    /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+    private Transform GetHoveredRotatableRunodeTransformForFrame()
     {
-        if (renderer == null)
-            return false;
-
-        if (occlusionComplexMeshByRenderer.ContainsKey(renderer))
-            return false;
-
-        if (RendererUsesClickableOcclusionSlab(renderer))
-            return !DeviceRendererIsBehindTimFromCamera(renderer);
-
-        return !RendererBoundsBlocksTimCameraLine(renderer);
-    }
-
-    private bool RendererIsOcclusionExemptWhileInteractivelyHovered(Renderer renderer)
-    {
-        if (renderer == null)
-            return false;
-
-        if (GetActivePushOcclusionExemptRunode() != null && RendererBelongsToRunode(renderer))
-            return false;
-
-        if (timCubeController == null)
-            timCubeController = FindAnyObjectByType<TimCubeController>();
-
-        if (timCubeController != null && timCubeController.MouseHitCube != null)
+        if (!occlusionFrameHoveredRotatableRunodeEvaluated)
         {
-            RunodeMovement hitCube = timCubeController.MouseHitCube;
-            if (timCubeController.IsCubeRotatable(hitCube, timCubeController.MouseHitPoint))
+            occlusionFrameHoveredRotatableRunodeEvaluated = true;
+            occlusionFrameHoveredRotatableRunodeTransform = null;
+
+            if (timCubeController != null && timCubeController.MouseHitCube != null)
             {
-                Transform runodeRoot = hitCube.transform;
-                if (renderer.transform == runodeRoot || renderer.transform.IsChildOf(runodeRoot))
-                    return true;
+                RunodeMovement hitCube = timCubeController.MouseHitCube;
+                if (timCubeController.IsCubeRotatable(hitCube, timCubeController.MouseHitPoint))
+                    occlusionFrameHoveredRotatableRunodeTransform = hitCube.transform;
             }
         }
 
-        Transform hoveredRoot = GetInteractableHoverRootForOcclusionExempt();
+        return occlusionFrameHoveredRotatableRunodeTransform;
+    }
+
+    private bool RendererIsOcclusionExemptWhileInteractivelyHovered(in OcclusionRendererCache cache)
+    {
+        if (cache.renderer == null)
+            return false;
+
+        if (occlusionFrameActivePushRunode != null && cache.isRunode)
+            return false;
+
+        Transform hoveredRotatableRoot = GetHoveredRotatableRunodeTransformForFrame();
+        if (hoveredRotatableRoot != null && TransformIsUnderRoot(cache.transform, hoveredRotatableRoot))
+            return true;
+
+        Transform hoveredRoot = occlusionFrameHoveredInteractableRoot;
         if (hoveredRoot == null)
             return false;
 
-        if (renderer.transform == hoveredRoot || renderer.transform.IsChildOf(hoveredRoot))
+        if (TransformIsUnderRoot(cache.transform, hoveredRoot))
             return true;
 
-        return occlusionPreserveAnchorByRenderer.TryGetValue(renderer, out Transform anchor)
-            && anchor != null
-            && (anchor == hoveredRoot || anchor.IsChildOf(hoveredRoot) || hoveredRoot.IsChildOf(anchor));
+        return cache.hasCandidatePreserveAnchor
+            && cache.preserveAnchor != null
+            && (cache.preserveAnchor == hoveredRoot
+                || cache.preserveAnchor.IsChildOf(hoveredRoot)
+                || hoveredRoot.IsChildOf(cache.preserveAnchor));
     }
 
     private Transform GetInteractableHoverRootForOcclusionExempt()
@@ -1468,6 +1711,7 @@ public class CameraFollow : MonoBehaviour
 
         return ActivatorHoverTracker.HoveredActivator;
     }
+    */
 
 #if false // Occlusion group by hierarchy (disabled — per-renderer only for now)
     private static int CountDirectChildrenWithRendererSubtrees(Transform parent)
@@ -1598,23 +1842,26 @@ public class CameraFollow : MonoBehaviour
 
         float releaseDistSq = nearCameraHardHideReleaseDistance * nearCameraHardHideReleaseDistance;
         float hideDistSq = nearCameraHardHideDistance * nearCameraHardHideDistance;
+        float maxDistSq = Mathf.Max(hideDistSq, releaseDistSq);
+        Transform timRoot = tim != null ? tim.transform : null;
 
         for (int i = 0; i < occlusionMeshCandidates.Count; i++)
         {
-            Renderer renderer = occlusionMeshCandidates[i];
+            OcclusionRendererCache candidate = occlusionMeshCandidates[i];
+            Renderer renderer = candidate.renderer;
             if (renderer == null)
                 continue;
 
-            if (tim != null && renderer.transform.IsChildOf(tim.transform))
+            if (!RendererShouldNearCameraHardHide(renderer, cameraPosition, cameraForward, hideDistSq, releaseDistSq, maxDistSq))
                 continue;
 
-            if (renderer.transform.IsChildOf(transform))
+            if (timRoot != null && candidate.transform.IsChildOf(timRoot))
                 continue;
 
-            if (tim != null && tim.IsTransformPartOfCurrentGroundSupport(renderer.transform))
+            if (candidate.transform.IsChildOf(transform))
                 continue;
 
-            if (!RendererShouldNearCameraHardHide(renderer, cameraPosition, cameraForward, hideDistSq, releaseDistSq))
+            if (tim != null && tim.IsTransformPartOfCurrentGroundSupport(candidate.transform))
                 continue;
 
             if (occlusionComplexMeshByRenderer.TryGetValue(renderer, out OcclusionComplexMeshMarker marker))
@@ -1631,8 +1878,14 @@ public class CameraFollow : MonoBehaviour
             for (int i = 0; i < group.Count; i++)
             {
                 Renderer groupedRenderer = group[i];
-                if (groupedRenderer != null)
-                    nearCameraHardHideTargetsScratch.Add(groupedRenderer);
+                if (groupedRenderer == null)
+                    continue;
+
+                OcclusionRendererCache groupedCache = GetOrCreateOcclusionRendererCache(groupedRenderer);
+                if (groupedCache.isTemporarilyExcludedRunodeOrDevice)
+                    continue;
+
+                nearCameraHardHideTargetsScratch.Add(groupedRenderer);
             }
         }
 
@@ -1669,16 +1922,20 @@ public class CameraFollow : MonoBehaviour
         Vector3 cameraPosition,
         Vector3 cameraForward,
         float hideDistSq,
-        float releaseDistSq)
+        float releaseDistSq,
+        float maxDistSq)
     {
         if (renderer == null)
             return false;
 
-        bool alreadyHidden = nearCameraHardHiddenRenderers.ContainsKey(renderer);
-        float distSqLimit = alreadyHidden ? releaseDistSq : hideDistSq;
-
         Vector3 toCenter = renderer.bounds.center - cameraPosition;
-        if (toCenter.sqrMagnitude > distSqLimit)
+        float distSq = toCenter.sqrMagnitude;
+        if (distSq > maxDistSq)
+            return false;
+
+        bool alreadyHidden = nearCameraHardHiddenRenderers.Count > 0 && nearCameraHardHiddenRenderers.ContainsKey(renderer);
+        float distSqLimit = alreadyHidden ? releaseDistSq : hideDistSq;
+        if (distSq > distSqLimit)
             return false;
 
         float forward = Vector3.Dot(toCenter, cameraForward);
@@ -1716,30 +1973,42 @@ public class CameraFollow : MonoBehaviour
         occlusionComplexMeshHitScratch.Clear();
         RefreshOcclusionBesideTimFrameCache();
 
+        bool hasHardHidden = nearCameraHardHiddenRenderers.Count > 0;
+        bool hasComplexMeshes = occlusionComplexMeshByRenderer.Count > 0;
+
         for (int i = 0; i < occlusionMeshCandidates.Count; i++)
         {
-            Renderer renderer = occlusionMeshCandidates[i];
+            OcclusionRendererCache candidate = occlusionMeshCandidates[i];
+            Renderer renderer = candidate.renderer;
             if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy)
                 continue;
 
-            if (nearCameraHardHiddenRenderers.ContainsKey(renderer))
+            if (hasHardHidden && nearCameraHardHiddenRenderers.ContainsKey(renderer))
                 continue;
 
-            if (ShouldExcludeRendererFromLocalOcclusion(renderer))
+            Bounds worldBounds = renderer.bounds;
+            if (!occlusionHullBounds.Intersects(worldBounds))
                 continue;
 
-            if (!RendererIntersectsLocalOcclusionVolume(renderer))
+            if (ShouldExcludeRendererFromLocalOcclusion(in candidate, worldBounds))
                 continue;
 
-            if (ShouldExcludeBesideTimNotOnTimCameraLine(renderer))
+            if (!RendererIntersectsLocalOcclusionVolume(in candidate, worldBounds))
                 continue;
 
-            if (occlusionComplexMeshByRenderer.TryGetValue(renderer, out OcclusionComplexMeshMarker marker))
+            if (ShouldExcludeBesideTimNotOnTimCameraLine(in candidate, worldBounds))
+                continue;
+
+            if (hasComplexMeshes && occlusionComplexMeshByRenderer.TryGetValue(renderer, out OcclusionComplexMeshMarker marker))
                 occlusionComplexMeshHitScratch.Add(marker);
             else
                 frameHiddenRenderers.Add(renderer);
         }
 
+        if (occlusionComplexMeshHitScratch.Count == 0)
+            return;
+
+        Transform timRoot = tim != null ? tim.transform : null;
         foreach (OcclusionComplexMeshMarker marker in occlusionComplexMeshHitScratch)
         {
             if (!occlusionRenderersByComplexMesh.TryGetValue(marker, out List<Renderer> group))
@@ -1751,13 +2020,17 @@ public class CameraFollow : MonoBehaviour
                 if (groupedRenderer == null || !groupedRenderer.enabled || !groupedRenderer.gameObject.activeInHierarchy)
                     continue;
 
-                if (tim != null && groupedRenderer.transform.IsChildOf(tim.transform))
+                OcclusionRendererCache groupedCache = GetOrCreateOcclusionRendererCache(groupedRenderer);
+                if (groupedCache.isTemporarilyExcludedRunodeOrDevice)
                     continue;
 
-                if (groupedRenderer.transform.IsChildOf(transform))
+                if (timRoot != null && groupedCache.transform.IsChildOf(timRoot))
                     continue;
 
-                if (ShouldExcludeRendererFromLocalOcclusion(groupedRenderer))
+                if (groupedCache.transform.IsChildOf(transform))
+                    continue;
+
+                if (ShouldExcludeRendererFromLocalOcclusion(in groupedCache))
                     continue;
 
                 frameHiddenRenderers.Add(groupedRenderer);
@@ -2006,6 +2279,7 @@ public class CameraFollow : MonoBehaviour
         CopyLocalOcclusionCornersToVolumeArray();
         SetVolumeLinePositionsFromCorners();
         DrawLocalOcclusionAimMarkerLines();
+        volumeLinesCurrentlyVisible = true;
     }
 
     private void DrawLocalOcclusionAimMarkerLines()
@@ -2122,9 +2396,10 @@ public class CameraFollow : MonoBehaviour
 
     private void SetVolumeLinesVisible(bool visible)
     {
-        if (volumeEdgeLines == null)
+        if (volumeEdgeLines == null || volumeLinesCurrentlyVisible == visible)
             return;
 
+        volumeLinesCurrentlyVisible = visible;
         for (int i = 0; i < volumeEdgeLines.Length; i++)
         {
             if (volumeEdgeLines[i] != null)
@@ -2159,12 +2434,18 @@ public class CameraFollow : MonoBehaviour
     }
 
     private const string RunodesLayerName = "Runodes";
+    private const string DevicesLayerName = "Devices";
     private const string DecorationsLayerName = "Decorations";
+    /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
     private const float DeviceOcclusionSlabForwardMin = 0.15f;
     private const float DeviceOcclusionSlabLateralMax = 0.75f;
+    private const float DeviceOcclusionSlabLateralMaxSq = DeviceOcclusionSlabLateralMax * DeviceOcclusionSlabLateralMax;
+    */
     private const float OcclusionBesideTimForwardMin = 0.15f;
     private const float OcclusionBesideTimLateralMax = 1.45f;
+    private const float OcclusionBesideTimLateralMaxSq = OcclusionBesideTimLateralMax * OcclusionBesideTimLateralMax;
     private int runodesLayer = -1;
+    private int devicesLayer = -1;
     private int decorationsLayer = -1;
 
     private bool RendererBelongsToRunode(Renderer renderer)
@@ -2186,6 +2467,38 @@ public class CameraFollow : MonoBehaviour
         return false;
     }
 
+    private bool RendererBelongsToDevices(Renderer renderer)
+    {
+        if (renderer == null)
+            return false;
+
+        if (devicesLayer < 0)
+            devicesLayer = LayerMask.NameToLayer(DevicesLayerName);
+        if (devicesLayer < 0)
+            return false;
+
+        for (Transform node = renderer.transform; node != null; node = node.parent)
+        {
+            if (node.gameObject.layer == devicesLayer)
+                return true;
+        }
+
+        return false;
+    }
+
+    private bool RendererIsTemporarilyExcludedRunodeOrDevice(Renderer renderer)
+    {
+        if (renderer == null)
+            return false;
+
+        return RendererBelongsToRunode(renderer)
+            || RendererBelongsToDevices(renderer)
+            || renderer.GetComponentInParent<RunodeMovement>() != null
+            || renderer.GetComponentInParent<OcclusionDeviceMeshMarker>() != null
+            || renderer.GetComponentInParent<DeviceHighlight>() != null
+            || renderer.GetComponentInParent<ActivatorOutlineHighlight>() != null;
+    }
+
     private bool RendererBelongsToDecorations(Renderer renderer)
     {
         if (renderer == null)
@@ -2205,24 +2518,22 @@ public class CameraFollow : MonoBehaviour
         return false;
     }
 
-    private Transform GetDeviceOcclusionSlabAnchor(Renderer renderer)
+    /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+    private Transform GetDeviceOcclusionSlabAnchor(in OcclusionRendererCache cache)
     {
-        if (renderer != null
-            && occlusionPreserveAnchorByRenderer.TryGetValue(renderer, out Transform anchor)
-            && anchor != null)
-        {
-            return anchor;
-        }
+        if (cache.hasCandidatePreserveAnchor && cache.preserveAnchor != null)
+            return cache.preserveAnchor;
 
-        if (RendererBelongsToRunode(renderer))
+        if (!cache.hasCandidatePreserveAnchor && cache.isRunode && cache.renderer != null)
         {
-            RunodeMovement runode = renderer.GetComponentInParent<RunodeMovement>();
+            RunodeMovement runode = cache.renderer.GetComponentInParent<RunodeMovement>();
             if (runode != null)
                 return runode.transform;
         }
 
         return null;
     }
+    */
 
     private void RefreshOcclusionBesideTimFrameCache()
     {
@@ -2243,9 +2554,10 @@ public class CameraFollow : MonoBehaviour
         occlusionBesideTimFrameCacheValid = true;
     }
 
-    private bool DeviceRendererIsBehindTimFromCamera(Renderer renderer)
+    /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+    private bool DeviceRendererIsBehindTimFromCamera(in OcclusionRendererCache cache)
     {
-        Transform anchor = GetDeviceOcclusionSlabAnchor(renderer);
+        Transform anchor = GetDeviceOcclusionSlabAnchor(in cache);
         if (anchor == null)
             return false;
 
@@ -2260,12 +2572,12 @@ public class CameraFollow : MonoBehaviour
             return false;
 
         Vector3 lateralOffset = offset - occlusionBesideTimCameraAxis * forward;
-        return lateralOffset.magnitude <= DeviceOcclusionSlabLateralMax;
+        return lateralOffset.sqrMagnitude <= DeviceOcclusionSlabLateralMaxSq;
     }
+    */
 
-    private void FillRendererBoundsFootprintXZ(Renderer renderer)
+    private void FillRendererBoundsFootprintXZ(Bounds bounds)
     {
-        Bounds bounds = renderer.bounds;
         Vector3 center = bounds.center;
         Vector3 extents = bounds.extents;
         float y = center.y;
@@ -2277,19 +2589,16 @@ public class CameraFollow : MonoBehaviour
         occlusionBesideTimFootprintScratch[4] = new Vector3(center.x + extents.x, y, center.z + extents.z);
     }
 
-    private bool RendererBoundsBlocksTimCameraLine(Renderer renderer)
+    private bool RendererBoundsBlocksTimCameraLine(Bounds worldBounds)
     {
-        if (renderer == null)
-            return false;
-
         if (!occlusionBesideTimFrameCacheValid)
             return true;
 
-        FillRendererBoundsFootprintXZ(renderer);
+        FillRendererBoundsFootprintXZ(worldBounds);
 
         float minForward = float.MaxValue;
         float maxForward = float.MinValue;
-        float minLateral = float.MaxValue;
+        float minLateralSq = float.MaxValue;
 
         for (int i = 0; i < occlusionBesideTimFootprintScratch.Length; i++)
         {
@@ -2303,36 +2612,18 @@ public class CameraFollow : MonoBehaviour
                 maxForward = forward;
 
             Vector3 lateralOffset = offset - occlusionBesideTimCameraAxis * forward;
-            float lateral = lateralOffset.magnitude;
-            if (lateral < minLateral)
-                minLateral = lateral;
+            float lateralSq = lateralOffset.sqrMagnitude;
+            if (lateralSq < minLateralSq)
+                minLateralSq = lateralSq;
         }
 
         if (maxForward <= OcclusionBesideTimForwardMin || minForward >= occlusionBesideTimCameraSpan)
             return false;
 
-        return minLateral <= OcclusionBesideTimLateralMax;
+        return minLateralSq <= OcclusionBesideTimLateralMaxSq;
     }
 
-    private bool RendererUsesClickableOcclusionSlab(Renderer renderer)
-    {
-        if (renderer == null)
-            return false;
-
-        if (RendererBelongsToRunode(renderer))
-            return true;
-
-        return renderer.GetComponentInParent<ActivatorOutlineHighlight>() != null;
-    }
-
-    private bool RendererUsesDeviceOcclusionGhost(Renderer renderer)
-    {
-        if (renderer == null)
-            return false;
-
-        return renderer.GetComponentInParent<OcclusionDeviceMeshMarker>() != null;
-    }
-
+    /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
     private Material GetDeviceOcclusionGhostSourceMaterial()
     {
         if (occlusionDeviceGhostMaterial != null)
@@ -2361,6 +2652,11 @@ public class CameraFollow : MonoBehaviour
             name = "Device Occlusion Ghost Sprite (Runtime)",
             hideFlags = HideFlags.HideAndDontSave
         };
+        lastSyncedDeviceGhostSource = null;
+        hasSyncedDeviceGhostTint = false;
+        hasSyncedDeviceGhostLightInfluence = false;
+        hasSyncedDeviceGhostRimColor = false;
+        hasSyncedDeviceGhostRimPower = false;
     }
 
     private void SyncDeviceGhostSpriteMaterialFromSource(Material source)
@@ -2372,26 +2668,68 @@ public class CameraFollow : MonoBehaviour
         if (deviceGhostSpriteMaterialRuntime == null)
             return;
 
-        if (source.HasProperty(GhostTintColorId))
-            deviceGhostSpriteMaterialRuntime.SetColor(GhostTintColorId, source.GetColor(GhostTintColorId));
-        if (source.HasProperty(GhostLightInfluenceId))
-            deviceGhostSpriteMaterialRuntime.SetFloat(GhostLightInfluenceId, source.GetFloat(GhostLightInfluenceId));
-        if (source.HasProperty(GhostRimColorId))
-            deviceGhostSpriteMaterialRuntime.SetColor(GhostRimColorId, source.GetColor(GhostRimColorId));
-        if (source.HasProperty(GhostRimPowerId))
-            deviceGhostSpriteMaterialRuntime.SetFloat(GhostRimPowerId, source.GetFloat(GhostRimPowerId));
-    }
+        bool sourceChanged = source != lastSyncedDeviceGhostSource;
+        lastSyncedDeviceGhostSource = source;
 
-    private Material GetOcclusionGhostMaterialForRenderer(Renderer renderer)
+        if (source.HasProperty(GhostTintColorId))
+        {
+            Color tint = source.GetColor(GhostTintColorId);
+            if (sourceChanged || !hasSyncedDeviceGhostTint || tint != lastSyncedDeviceGhostTint)
+            {
+                deviceGhostSpriteMaterialRuntime.SetColor(GhostTintColorId, tint);
+                lastSyncedDeviceGhostTint = tint;
+                hasSyncedDeviceGhostTint = true;
+            }
+        }
+
+        if (source.HasProperty(GhostLightInfluenceId))
+        {
+            float lightInfluence = source.GetFloat(GhostLightInfluenceId);
+            if (sourceChanged || !hasSyncedDeviceGhostLightInfluence || lightInfluence != lastSyncedDeviceGhostLightInfluence)
+            {
+                deviceGhostSpriteMaterialRuntime.SetFloat(GhostLightInfluenceId, lightInfluence);
+                lastSyncedDeviceGhostLightInfluence = lightInfluence;
+                hasSyncedDeviceGhostLightInfluence = true;
+            }
+        }
+
+        if (source.HasProperty(GhostRimColorId))
+        {
+            Color rimColor = source.GetColor(GhostRimColorId);
+            if (sourceChanged || !hasSyncedDeviceGhostRimColor || rimColor != lastSyncedDeviceGhostRimColor)
+            {
+                deviceGhostSpriteMaterialRuntime.SetColor(GhostRimColorId, rimColor);
+                lastSyncedDeviceGhostRimColor = rimColor;
+                hasSyncedDeviceGhostRimColor = true;
+            }
+        }
+
+        if (source.HasProperty(GhostRimPowerId))
+        {
+            float rimPower = source.GetFloat(GhostRimPowerId);
+            if (sourceChanged || !hasSyncedDeviceGhostRimPower || rimPower != lastSyncedDeviceGhostRimPower)
+            {
+                deviceGhostSpriteMaterialRuntime.SetFloat(GhostRimPowerId, rimPower);
+                lastSyncedDeviceGhostRimPower = rimPower;
+                hasSyncedDeviceGhostRimPower = true;
+            }
+        }
+    }
+    */
+
+    private Material GetOcclusionGhostMaterialForRenderer(in OcclusionRendererCache cache)
     {
-        if (!RendererUsesDeviceOcclusionGhost(renderer))
+        return occlusionGhostMaterial;
+
+        /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+        if (!cache.usesDeviceGhost)
             return occlusionGhostMaterial;
 
         Material source = GetDeviceOcclusionGhostSourceMaterial();
         if (source == null)
             return null;
 
-        if (renderer is SpriteRenderer)
+        if (cache.isSpriteRenderer)
         {
             if (deviceGhostSpriteMaterialRuntime == null)
                 return null;
@@ -2399,14 +2737,16 @@ public class CameraFollow : MonoBehaviour
         }
 
         return GetDeviceOcclusionGhostMeshMaterial();
+        */
     }
 
-    private void TryRefreshOcclusionGhostMaterialIfNeeded(Renderer renderer)
+    private void TryRefreshOcclusionGhostMaterialIfNeeded(in OcclusionRendererCache cache)
     {
+        Renderer renderer = cache.renderer;
         if (renderer == null)
             return;
 
-        Material expectedGhost = GetOcclusionGhostMaterialForRenderer(renderer);
+        Material expectedGhost = GetOcclusionGhostMaterialForRenderer(in cache);
         bool expectsGhostSwap = expectedGhost != null;
         bool hasGhostSwap = ghostSwappedOriginalMaterials.ContainsKey(renderer);
 
@@ -2419,31 +2759,20 @@ public class CameraFollow : MonoBehaviour
         if (!hasGhostSwap)
             return;
 
-        Material[] current = renderer.sharedMaterials;
-        if (current == null || current.Length == 0 || current[0] != expectedGhost)
+        sharedMaterialsScratch.Clear();
+        renderer.GetSharedMaterials(sharedMaterialsScratch);
+        if (sharedMaterialsScratch.Count == 0 || sharedMaterialsScratch[0] != expectedGhost)
             RestoreProximityHiddenRenderer(renderer);
     }
 
     private bool TryGetRendererAlongTimToCamera01(Renderer renderer, out float along01)
     {
         along01 = 0f;
-        if (renderer == null)
+        if (renderer == null || !occlusionFrameTimToCameraValid)
             return false;
 
-        Transform timTransform = tim != null ? tim.transform : timObject;
-        if (timTransform == null)
-            return false;
-
-        Vector3 timPosition = timTransform.position;
-        Vector3 cameraPosition = transform.position;
-        Vector3 toCamera = cameraPosition - timPosition;
-        float span = toCamera.magnitude;
-        if (span < 0.001f)
-            return false;
-
-        Vector3 direction = toCamera / span;
-        float projected = Vector3.Dot(renderer.bounds.center - timPosition, direction);
-        along01 = Mathf.Clamp01(projected / span);
+        float projected = Vector3.Dot(renderer.bounds.center - occlusionFrameTimPosition, occlusionFrameTimToCameraDirection);
+        along01 = Mathf.Clamp01(projected / occlusionFrameTimToCameraSpan);
         return true;
     }
 
@@ -2452,31 +2781,31 @@ public class CameraFollow : MonoBehaviour
         if (!TryGetRendererAlongTimToCamera01(renderer, out float along01))
             return 0f;
 
-        float fullUntil = Mathf.Clamp01(ghostOcclusionFullUntilAlongTimToCam);
-        float goneFrom = Mathf.Max(fullUntil + 0.01f, Mathf.Clamp01(ghostOcclusionGoneFromAlongTimToCam));
-
-        if (along01 <= fullUntil)
+        if (along01 <= occlusionFrameGhostFullUntil)
             return 1f;
 
-        if (along01 >= goneFrom)
+        if (along01 >= occlusionFrameGhostGoneFrom)
             return 0f;
 
-        return Mathf.InverseLerp(goneFrom, fullUntil, along01);
+        return Mathf.InverseLerp(occlusionFrameGhostGoneFrom, occlusionFrameGhostFullUntil, along01);
     }
 
-    private void EnsureOcclusionTrackingStarted(Renderer renderer)
+    private void EnsureOcclusionTrackingStarted(in OcclusionRendererCache cache)
     {
+        Renderer renderer = cache.renderer;
         if (renderer == null || proximityHiddenRenderers.ContainsKey(renderer))
             return;
 
-        Material ghostMaterial = GetOcclusionGhostMaterialForRenderer(renderer);
+        Material ghostMaterial = GetOcclusionGhostMaterialForRenderer(in cache);
         if (ghostMaterial == null)
         {
-            if (RendererBelongsToRunode(renderer))
+            /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+            if (cache.isRunode)
             {
                 proximityHiddenRenderers[renderer] = renderer.shadowCastingMode;
                 renderer.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
             }
+            */
 
             return;
         }
@@ -2493,15 +2822,18 @@ public class CameraFollow : MonoBehaviour
         renderer.sharedMaterials = ghostMaterials;
     }
 
-    private void ApplyOcclusionGhostOpacityToRenderer(Renderer renderer)
+    private void ApplyOcclusionGhostOpacityToRenderer(in OcclusionRendererCache cache)
     {
+        Renderer renderer = cache.renderer;
         if (renderer == null)
             return;
 
         if (!ghostSwappedOriginalMaterials.ContainsKey(renderer))
         {
-            if (RendererBelongsToRunode(renderer) && proximityHiddenRenderers.ContainsKey(renderer))
+            /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
+            if (cache.isRunode && proximityHiddenRenderers.ContainsKey(renderer))
                 renderer.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
+            */
             return;
         }
 
@@ -2509,7 +2841,7 @@ public class CameraFollow : MonoBehaviour
             return;
 
         float opacity = ComputeOcclusionZoneGhostOpacity(renderer);
-        if (RendererBelongsToDecorations(renderer))
+        if (cache.isDecoration)
             opacity *= decorationOcclusionFadeScale;
 
         opacity = Mathf.Clamp01(opacity);
@@ -2549,6 +2881,12 @@ public class CameraFollow : MonoBehaviour
 
     private void RestoreAllHiddenMeshes()
     {
+        if (proximityHiddenRenderers.Count == 0
+            && ghostSwappedOriginalMaterials.Count == 0
+            && nearCameraHardHiddenRenderers.Count == 0
+            && frameHiddenRenderers.Count == 0)
+            return;
+
         foreach (KeyValuePair<Renderer, ShadowCastingMode> entry in proximityHiddenRenderers)
         {
             if (entry.Key != null)
@@ -2795,58 +3133,6 @@ public class CameraFollow : MonoBehaviour
         return forward * moveInput.y + right * moveInput.x;
     }
 
-#if false // Dormant: X-Ray silhouette + shader cutout (not used). Re-enable: flip to true, restore inspector fields, wire lifecycle hooks noted below.
-    // --- Inspector (move above IsInspectionMode when re-enabling) ---
-    [Header("X-Ray Silhouette (Test)")]
-    [Tooltip("Draw an X-ray silhouette over parts of Tim hidden behind walls, stairs, or rocks.")]
-    public bool enableXRaySilhouette = true;
-    public Color xRayFillColor = new Color(0.2f, 0.75f, 1f, 0.25f);
-    public Color xRayRimColor = new Color(0.45f, 0.92f, 1f, 0.9f);
-    [Range(0.5f, 6f)] public float xRayRimPower = 2.2f;
-
-    [Header("Shader Cutout (Test)")]
-    [Tooltip("Drives global cutout uniforms for materials using Custom/SimpleLitCutout.")]
-    public bool enableShaderCutout = true;
-    [Range(0.5f, 6f)] public float cutoutWidthScale = 2.5f;
-    [Range(0.5f, 4f)] public float cutoutHeightScale = 1.5f;
-    [Range(0.05f, 2f)] public float cutoutEdgeSoftness = 0.45f;
-    [Range(0.2f, 8f)] public float cutoutNoiseScale = 2.2f;
-    [Range(0f, 1f)] public float cutoutNoiseStrength = 0.28f;
-    [ColorUsage(false, true)] public Color cutoutEdgeColor = new Color(1f, 0.72f, 0.28f, 1f);
-    [Range(0.05f, 1f)] public float cutoutEdgeGlowWidth = 0.35f;
-    [Range(0f, 3f)] public float cutoutEdgeGlowIntensity = 1.15f;
-    public bool enableCutoutFeetSafeBox = true;
-    public Vector3 cutoutFeetBoxHalfExtents = new Vector3(1.25f, 1f, 1.25f);
-    public float cutoutFeetBoxTopOffset = 0.12f;
-    [Range(0.02f, 1f)] public float cutoutFeetBoxFeather = 0.18f;
-
-    private static readonly int XRayFillColorId = Shader.PropertyToID("_FillColor");
-    private static readonly int XRayRimColorId = Shader.PropertyToID("_RimColor");
-    private static readonly int XRayRimPowerId = Shader.PropertyToID("_RimPower");
-    private const string XRayShaderName = "Custom/TimXRaySilhouette";
-
-    private static readonly int CutoutEnabledId = Shader.PropertyToID("_TimCutoutEnabled");
-    private static readonly int CutoutNearCenterId = Shader.PropertyToID("_TimCutoutNearCenter");
-    private static readonly int CutoutFarCenterId = Shader.PropertyToID("_TimCutoutFarCenter");
-    private static readonly int CutoutAxisForwardId = Shader.PropertyToID("_TimCutoutAxisForward");
-    private static readonly int CutoutAxisRightId = Shader.PropertyToID("_TimCutoutAxisRight");
-    private static readonly int CutoutShapeParamsId = Shader.PropertyToID("_TimCutoutShapeParams");
-    private static readonly int CutoutVisualParamsId = Shader.PropertyToID("_TimCutoutVisualParams");
-    private static readonly int CutoutEdgeColorId = Shader.PropertyToID("_TimCutoutEdgeColor");
-    private static readonly int CutoutFeetBoxCenterId = Shader.PropertyToID("_TimCutoutFeetBoxCenter");
-    private static readonly int CutoutFeetBoxHalfExtentsId = Shader.PropertyToID("_TimCutoutFeetBoxHalfExtents");
-
-    private Material xRayMaterial;
-    private TimXRaySilhouettePass xRayPass;
-    private readonly List<Renderer> timXRayRenderers = new List<Renderer>();
-
-    // OnEnable: RenderPipelineManager.beginCameraRendering += OnBeginCameraRendering;
-    // OnDisable: RenderPipelineManager.beginCameraRendering -= OnBeginCameraRendering; DisableShaderCutoutGlobals();
-    // OnDestroy: if (xRayMaterial != null) CoreUtils.Destroy(xRayMaterial);
-    // Start: CacheTimXRayRenderers();
-    // LateUpdate (action mode): enableShaderCutout / UpdateShaderCutoutGlobals / DisableShaderCutoutGlobals; volume line rule with cutout.
-    // OnDrawGizmos: cutout feet safe box when enableShaderCutout.
-
     private void CacheTimXRayRenderers()
     {
         timXRayRenderers.Clear();
@@ -2888,7 +3174,7 @@ public class CameraFollow : MonoBehaviour
         xRayMaterial.SetFloat(XRayRimPowerId, xRayRimPower);
         xRayPass.SetRenderers(timXRayRenderers);
 
-        UnityEngine.Rendering.Universal.UniversalAdditionalCameraData additionalData = cam.GetUniversalAdditionalCameraData();
+        UniversalAdditionalCameraData additionalData = cam.GetUniversalAdditionalCameraData();
         if (additionalData != null && additionalData.scriptableRenderer != null)
             additionalData.scriptableRenderer.EnqueuePass(xRayPass);
     }
@@ -2902,10 +3188,43 @@ public class CameraFollow : MonoBehaviour
         if (shader == null)
             return false;
 
-        xRayMaterial = UnityEngine.Rendering.CoreUtils.CreateEngineMaterial(shader);
+        xRayMaterial = CoreUtils.CreateEngineMaterial(shader);
         xRayPass = new TimXRaySilhouettePass(xRayMaterial);
         return true;
     }
+
+#if false // Dormant: shader cutout (not used). Re-enable: flip to true, restore inspector fields, wire lifecycle hooks noted below.
+    // --- Inspector (move above IsInspectionMode when re-enabling) ---
+    [Header("Shader Cutout (Test)")]
+    [Tooltip("Drives global cutout uniforms for materials using Custom/SimpleLitCutout.")]
+    public bool enableShaderCutout = true;
+    [Range(0.5f, 6f)] public float cutoutWidthScale = 2.5f;
+    [Range(0.5f, 4f)] public float cutoutHeightScale = 1.5f;
+    [Range(0.05f, 2f)] public float cutoutEdgeSoftness = 0.45f;
+    [Range(0.2f, 8f)] public float cutoutNoiseScale = 2.2f;
+    [Range(0f, 1f)] public float cutoutNoiseStrength = 0.28f;
+    [ColorUsage(false, true)] public Color cutoutEdgeColor = new Color(1f, 0.72f, 0.28f, 1f);
+    [Range(0.05f, 1f)] public float cutoutEdgeGlowWidth = 0.35f;
+    [Range(0f, 3f)] public float cutoutEdgeGlowIntensity = 1.15f;
+    public bool enableCutoutFeetSafeBox = true;
+    public Vector3 cutoutFeetBoxHalfExtents = new Vector3(1.25f, 1f, 1.25f);
+    public float cutoutFeetBoxTopOffset = 0.12f;
+    [Range(0.02f, 1f)] public float cutoutFeetBoxFeather = 0.18f;
+
+    private static readonly int CutoutEnabledId = Shader.PropertyToID("_TimCutoutEnabled");
+    private static readonly int CutoutNearCenterId = Shader.PropertyToID("_TimCutoutNearCenter");
+    private static readonly int CutoutFarCenterId = Shader.PropertyToID("_TimCutoutFarCenter");
+    private static readonly int CutoutAxisForwardId = Shader.PropertyToID("_TimCutoutAxisForward");
+    private static readonly int CutoutAxisRightId = Shader.PropertyToID("_TimCutoutAxisRight");
+    private static readonly int CutoutShapeParamsId = Shader.PropertyToID("_TimCutoutShapeParams");
+    private static readonly int CutoutVisualParamsId = Shader.PropertyToID("_TimCutoutVisualParams");
+    private static readonly int CutoutEdgeColorId = Shader.PropertyToID("_TimCutoutEdgeColor");
+    private static readonly int CutoutFeetBoxCenterId = Shader.PropertyToID("_TimCutoutFeetBoxCenter");
+    private static readonly int CutoutFeetBoxHalfExtentsId = Shader.PropertyToID("_TimCutoutFeetBoxHalfExtents");
+
+    // OnDisable: DisableShaderCutoutGlobals();
+    // LateUpdate (action mode): enableShaderCutout / UpdateShaderCutoutGlobals / DisableShaderCutoutGlobals; volume line rule with cutout.
+    // OnDrawGizmos: cutout feet safe box when enableShaderCutout.
 
     private void UpdateShaderCutoutGlobals()
     {
