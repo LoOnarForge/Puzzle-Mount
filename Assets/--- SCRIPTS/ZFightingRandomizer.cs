@@ -6,49 +6,57 @@ public class ZFightingRandomizer : MonoBehaviour
     [Tooltip("Last digit of grid X times this value (e.g. digit 3 and 0.0001 → 0.0003). Change to test how small the offset can be.")]
     [SerializeField] private float digitUnit = 0.0001f;
 
-    private Vector3[] restingLocalScales;
-    private bool hasCachedRestingScales;
+    private Vector3[] restingLocalPositions;
+    private bool hasCachedRestingPositions;
 
     private void Awake()
     {
-        ApplyPositionBasedScale();
+        if ((meshTransforms == null || meshTransforms.Length == 0) &&
+            (GetComponent<MeshFilter>() != null || GetComponent<MeshRenderer>() != null))
+        {
+            meshTransforms = new[] { transform };
+        }
+
+        ApplyPositionBasedOffset();
     }
 
-    // Recomputes uniform scale from parent grid X/Y and applies it to listed mesh transforms.
-    public void ApplyPositionBasedScale()
+    // Recomputes offset from each mesh's world X/Y and applies it to localPosition (X, Y, Z).
+    public void ApplyPositionBasedOffset()
     {
         if (meshTransforms == null || meshTransforms.Length == 0)
             return;
 
-        EnsureRestingScalesCached();
+        EnsureRestingPositionsCached();
 
-        float scaleMultiplier = GetScaleMultiplierFromPosition(transform.position);
         for (int i = 0; i < meshTransforms.Length; i++)
         {
             Transform meshTransform = meshTransforms[i];
             if (meshTransform == null)
                 continue;
 
-            meshTransform.localScale = restingLocalScales[i] * scaleMultiplier;
+            float signedDelta = GetSignedDeltaFromPosition(meshTransform.position);
+            Vector3 delta = new Vector3(signedDelta, signedDelta, signedDelta);
+            meshTransform.localPosition = restingLocalPositions[i] + delta;
         }
     }
 
-    private void EnsureRestingScalesCached()
+    private void EnsureRestingPositionsCached()
     {
-        if (hasCachedRestingScales && restingLocalScales != null && restingLocalScales.Length == meshTransforms.Length)
+        if (hasCachedRestingPositions && restingLocalPositions != null &&
+            restingLocalPositions.Length == meshTransforms.Length)
             return;
 
-        restingLocalScales = new Vector3[meshTransforms.Length];
+        restingLocalPositions = new Vector3[meshTransforms.Length];
         for (int i = 0; i < meshTransforms.Length; i++)
         {
             Transform meshTransform = meshTransforms[i];
-            restingLocalScales[i] = meshTransform != null ? meshTransform.localScale : Vector3.one;
+            restingLocalPositions[i] = meshTransform != null ? meshTransform.localPosition : Vector3.zero;
         }
 
-        hasCachedRestingScales = true;
+        hasCachedRestingPositions = true;
     }
 
-    private float GetScaleMultiplierFromPosition(Vector3 worldPosition)
+    private float GetSignedDeltaFromPosition(Vector3 worldPosition)
     {
         int gridX = Mathf.RoundToInt(worldPosition.x);
         int gridY = Mathf.RoundToInt(worldPosition.y);
@@ -57,9 +65,7 @@ public class ZFightingRandomizer : MonoBehaviour
         float magnitude = lastDigitX * digitUnit;
 
         bool yIsOdd = (gridY & 1) != 0;
-        float signedDelta = yIsOdd ? -magnitude : magnitude;
-
-        return 1f + signedDelta;
+        return yIsOdd ? -magnitude : magnitude;
     }
 
     private static int LastDecimalDigit(int value)
