@@ -1,5 +1,6 @@
 using UnityEngine;
 
+[DefaultExecutionOrder(-100)]
 public class ZFightingRandomizer : MonoBehaviour
 {
     private const float ScaleStepPerDigit = 0.0001f;
@@ -8,9 +9,12 @@ public class ZFightingRandomizer : MonoBehaviour
 
     private Vector3[] restingLocalScales;
     private bool hasCachedRestingScales;
+    private int stableRandomThousandthsDigit;
 
     private void Awake()
     {
+        stableRandomThousandthsDigit = Mathf.Abs(GetInstanceID()) % 10;
+
         if ((meshTransforms == null || meshTransforms.Length == 0) &&
             (GetComponent<MeshFilter>() != null || GetComponent<MeshRenderer>() != null))
         {
@@ -20,7 +24,7 @@ public class ZFightingRandomizer : MonoBehaviour
         ApplyPositionBasedScale();
     }
 
-    // Uniform micro-scale from this object's grid X/Y; one multiplier for all listed meshes.
+    // Uniform micro-scale from this object's grid position; one shrink multiplier for all listed meshes.
     public void ApplyPositionBasedScale()
     {
         if (meshTransforms == null || meshTransforms.Length == 0)
@@ -55,17 +59,22 @@ public class ZFightingRandomizer : MonoBehaviour
         hasCachedRestingScales = true;
     }
 
-    private static float GetScaleMultiplierFromPosition(Vector3 worldPosition)
+    private float GetScaleMultiplierFromPosition(Vector3 worldPosition)
     {
         int gridX = Mathf.RoundToInt(worldPosition.x);
         int gridY = Mathf.RoundToInt(worldPosition.y);
+        int gridZ = Mathf.RoundToInt(worldPosition.z);
 
-        int lastDigitX = LastDecimalDigit(gridX);
-        float magnitude = lastDigitX * ScaleStepPerDigit;
+        int digitSum = LastDecimalDigit(gridX)
+            + LastDecimalDigit(gridY)
+            + LastDecimalDigit(gridZ)
+            + stableRandomThousandthsDigit;
 
-        bool yIsOdd = (gridY & 1) != 0;
-        float signedDelta = yIsOdd ? -magnitude : magnitude;
-        return 1f + signedDelta;
+        if (digitSum <= 0)
+            digitSum = 1;
+
+        float magnitude = digitSum * ScaleStepPerDigit;
+        return 1f - magnitude;
     }
 
     private static int LastDecimalDigit(int value)
