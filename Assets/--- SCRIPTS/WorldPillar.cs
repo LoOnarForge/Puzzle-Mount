@@ -10,10 +10,13 @@ public enum PillarYRotationMode
 
 public class WorldPillar : MonoBehaviour
 {
+    private const float FlippedXLocalYOffset = 1f;
+
     private static readonly Dictionary<Mesh, List<GameObject>> MeshToVariantPool = new Dictionary<Mesh, List<GameObject>>();
 
     [SerializeField] private bool isMeshEnabled;
     [SerializeField] private bool isYAxisRandom;
+    [SerializeField] private bool isXAxisFlip;
     [SerializeField] private PillarYRotationMode yRotationMode = PillarYRotationMode.Hexagon;
     [SerializeField] private bool isSameMaterial;
 
@@ -38,8 +41,6 @@ public class WorldPillar : MonoBehaviour
             sharedMaterial = PickRandomMaterial();
 
         int ySteps = (int)yRotationMode;
-        float sharedY = isYAxisRandom ? Random.Range(0, ySteps) * (360f / ySteps) : 0f;
-
         IList<Transform> pieces = GetPillarPieces();
         for (int i = 0; i < pieces.Count; i++)
         {
@@ -47,13 +48,26 @@ public class WorldPillar : MonoBehaviour
             if (piece == null)
                 continue;
 
+            Vector3 savedLocalPos = piece.localPosition;
+            Quaternion savedLocalRot = piece.localRotation;
+
             ApplyRandomVariant(piece);
+
+            bool flipX = isXAxisFlip && Random.value < 0.5f;
 
             if (isYAxisRandom)
             {
-                Vector3 euler = piece.localEulerAngles;
-                euler.y = sharedY;
-                piece.localEulerAngles = euler;
+                float pieceY = Random.Range(0, ySteps) * (360f / ySteps);
+                Vector3 prefabEuler = savedLocalRot.eulerAngles;
+                piece.localRotation = Quaternion.Euler(prefabEuler.x, pieceY, prefabEuler.z);
+            }
+
+            if (flipX)
+            {
+                piece.localRotation = piece.localRotation * Quaternion.AngleAxis(180f, Vector3.right);
+                Vector3 pos = savedLocalPos;
+                pos.y += FlippedXLocalYOffset;
+                piece.localPosition = pos;
             }
 
             if (!isMeshEnabled)
