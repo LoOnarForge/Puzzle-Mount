@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Serialization;
 
 public class WorldPillar : MonoBehaviour
 {
@@ -11,26 +12,37 @@ public class WorldPillar : MonoBehaviour
         public Vector3 LocalPosition;
         public Quaternion LocalRotation;
         public Vector3 LocalScale;
+        public Mesh SpawnMesh;
     }
 
     private static readonly Dictionary<Mesh, List<GameObject>> MeshToVariantPool = new Dictionary<Mesh, List<GameObject>>();
     private static readonly HashSet<Mesh> MeshesEligibleForFootprintAlign = new HashSet<Mesh>();
 
-    [Tooltip("If off, this component does nothing in Awake (unchecking other options still runs Awake unless this is off). Disable the component entirely on prefabs that must stay untouched.")]
-    [SerializeField] private bool applyOnAwake = true;
-    [SerializeField] private bool isMeshEnabled;
+    [Tooltip("On: MeshColliders stay and follow each piece mesh. Off: MeshColliders are removed on randomize.")]
+    [FormerlySerializedAs("isMeshEnabled")]
+    [SerializeField] private bool isColliderEnabled;
     [SerializeField] private bool isXAxisFlip;
-    [SerializeField] private bool alignPiecesToFirst = true;
     [Tooltip("Off: no footprint scaling. On: beveled pieces above hierarchy child 0 scale to child 0 footprint (basic shaft and child 0 never scale).")]
     [SerializeField] private bool isScalable;
     [SerializeField] private bool isSameMaterial;
 
-    [SerializeField] private Material[] materials;
+    [Space(30)]
+    [Tooltip("Off = keep that stack piece's original mesh. Material, footprint scale, and X flip still apply.")]
+    [SerializeField] private bool isFirstChanging = true;
+    [SerializeField] private bool isSecondChanging = true;
+    [SerializeField] private bool isThirdChanging = true;
+    [SerializeField] private bool isFourthChanging = true;
+    [SerializeField] private bool isFifthChanging = true;
+    [SerializeField] private bool isSixthChanging = true;
+    [SerializeField] private bool isSeventhChanging = true;
 
-    [Tooltip("After this pillar randomizes, each listed pillar copies settings and look (meshes/materials/flip), not positions. Turn Apply On Awake off on those pillars.")]
+    [Space(30)]
+    [Tooltip("After this pillar randomizes, each listed pillar copies settings and look (meshes/materials), not positions.")]
     [SerializeField] private List<WorldPillar> connectedColumnPillars = new List<WorldPillar>();
 
     [Space(30)]
+    [SerializeField] private Material[] materials;
+
     [SerializeField] private List<GameObject> basicPillar = new List<GameObject>();
     [SerializeField] private List<GameObject> basicPillarBeveled = new List<GameObject>();
     [SerializeField] private List<GameObject> inwardPillar = new List<GameObject>();
@@ -43,7 +55,7 @@ public class WorldPillar : MonoBehaviour
 
     private void Awake()
     {
-        if (!applyOnAwake || skipAwakeBecauseDriverSynced)
+        if (skipAwakeBecauseDriverSynced)
             return;
 
         EnsureMeshLookup();
@@ -70,7 +82,8 @@ public class WorldPillar : MonoBehaviour
             {
                 LocalPosition = piece.localPosition,
                 LocalRotation = piece.localRotation,
-                LocalScale = piece.localScale
+                LocalScale = piece.localScale,
+                SpawnMesh = GetPieceMesh(piece)
             });
             flipStates.Add(false);
         }
@@ -85,6 +98,7 @@ public class WorldPillar : MonoBehaviour
             flipStates[i] = RandomizePillarPiece(
                 pieces[i],
                 spawnStates[i],
+                i,
                 ref hasReferenceFootprint,
                 ref referenceFootprint);
         }
@@ -97,7 +111,7 @@ public class WorldPillar : MonoBehaviour
             if (piece == null)
                 continue;
 
-            if (!isMeshEnabled)
+            if (!isColliderEnabled)
                 StripMeshCollider(piece);
             else
                 SyncMeshCollider(piece);
@@ -150,26 +164,98 @@ public class WorldPillar : MonoBehaviour
             if (piece == null || driverPiece == null)
                 continue;
 
-            Mesh driverMesh = GetPieceMesh(driverPiece);
-            MeshFilter filter = piece.GetComponent<MeshFilter>();
-            if (filter != null && driverMesh != null)
+            if (IsPieceMeshChangeAllowed(i))
             {
-                if (driver.TryGetBasicOrBeveledPoolForMesh(driverMesh, out List<GameObject> pool))
-                    ApplyRandomVariantFromPool(piece, pool, driverMesh);
-                else
-                    filter.sharedMesh = driverMesh;
+                Mesh driverMesh = GetPieceMesh(driverPiece);
+                MeshFilter filter = piece.GetComponent<MeshFilter>();
+                if (filter != null && driverMesh != null)
+                {
+                    if (driver.TryGetBasicOrBeveledPoolForMesh(driverMesh, out List<GameObject> pool))
+                        ApplyRandomVariantFromPool(piece, pool, driverMesh);
+                    else
+                        filter.sharedMesh = driverMesh;
+                }
             }
-
-            if (!isMeshEnabled)
-                StripMeshCollider(piece);
-            else
-                SyncMeshCollider(piece);
 
             MeshRenderer renderer = GetPieceRenderer(piece);
             MeshRenderer driverRenderer = GetPieceRenderer(driverPiece);
             if (renderer != null && driverRenderer != null)
                 renderer.sharedMaterial = driverRenderer.sharedMaterial;
         }
+
+        ResolveAdjacentDuplicatesForSyncedColumn(pieces, driver, driverPieces, count);
+
+        for (int i = 0; i < count; i++)
+        {
+            Transform piece = pieces[i];
+            if (piece == null)
+                continue;
+
+            if (!isColliderEnabled)
+                StripMeshCollider(piece);
+            else
+                SyncMeshCollider(piece);
+        }
+    }
+
+    private void ResolveAdjacentDuplicatesForSyncedColumn(
+        IList<Transform> pieces,
+        WorldPillar driver,
+        IList<Transform> driverPieces,
+        int count)
+    {
+        var flipStates = new List<bool>(pieces.Count);
+        for (int i = 0; i < pieces.Count; i++)
+        {
+            Transform piece = i < count ? pieces[i] : null;
+            flipStates.Add(piece != null && IsPieceXFlipped(piece));
+        }
+
+        for (int attempt = 0; attempt < MaxAdjacentDuplicateResolveAttempts; attempt++)
+        {
+            int duplicateIndex = FindAdjacentDuplicateIndex(pieces, flipStates);
+            if (duplicateIndex < 0 || duplicateIndex >= count)
+                return;
+
+            Transform upper = pieces[duplicateIndex];
+            Transform driverPiece = driverPieces[duplicateIndex];
+            if (upper == null || driverPiece == null)
+                return;
+
+            if (!IsPieceMeshChangeAllowed(duplicateIndex))
+            {
+                if (isXAxisFlip && flipStates[duplicateIndex - 1] == flipStates[duplicateIndex])
+                {
+                    upper.localRotation *= Quaternion.AngleAxis(180f, Vector3.right);
+                    flipStates[duplicateIndex] = !flipStates[duplicateIndex];
+                }
+
+                continue;
+            }
+
+            Mesh lowerMesh = GetPieceMesh(pieces[duplicateIndex - 1]);
+            Mesh driverMesh = GetPieceMesh(driverPiece);
+            if (!driver.TryGetBasicOrBeveledPoolForMesh(driverMesh, out List<GameObject> pool))
+                return;
+
+            ApplyRandomVariantFromPool(upper, pool, lowerMesh);
+
+            Mesh upperMesh = GetPieceMesh(upper);
+            if (upperMesh != null
+                && upperMesh == lowerMesh
+                && flipStates[duplicateIndex - 1] == flipStates[duplicateIndex]
+                && isXAxisFlip)
+            {
+                upper.localRotation *= Quaternion.AngleAxis(180f, Vector3.right);
+                flipStates[duplicateIndex] = !flipStates[duplicateIndex];
+            }
+        }
+    }
+
+    private static bool IsPieceXFlipped(Transform piece)
+    {
+        float x = piece.localRotation.eulerAngles.x;
+        return Mathf.Abs(Mathf.DeltaAngle(x, 180f)) < 2f;
     }
 
     private static MeshRenderer GetPieceRenderer(Transform piece)
@@ -183,11 +269,17 @@ public class WorldPillar : MonoBehaviour
 
     private void CopySettingsFrom(WorldPillar source)
     {
-        isMeshEnabled = source.isMeshEnabled;
+        isColliderEnabled = source.isColliderEnabled;
         isXAxisFlip = source.isXAxisFlip;
-        alignPiecesToFirst = source.alignPiecesToFirst;
         isScalable = source.isScalable;
         isSameMaterial = source.isSameMaterial;
+        isFirstChanging = source.isFirstChanging;
+        isSecondChanging = source.isSecondChanging;
+        isThirdChanging = source.isThirdChanging;
+        isFourthChanging = source.isFourthChanging;
+        isFifthChanging = source.isFifthChanging;
+        isSixthChanging = source.isSixthChanging;
+        isSeventhChanging = source.isSeventhChanging;
         materials = source.materials;
         basicPillar = source.basicPillar;
         basicPillarBeveled = source.basicPillarBeveled;
@@ -247,14 +339,54 @@ public class WorldPillar : MonoBehaviour
             if (duplicateIndex < 0)
                 return;
 
-            Mesh avoidMesh = GetPieceMesh(pieces[duplicateIndex - 1]);
-            flipStates[duplicateIndex] = RandomizePillarPiece(
-                pieces[duplicateIndex],
-                spawnStates[duplicateIndex],
+            int duplicateIndexCopy = duplicateIndex;
+            Mesh avoidMesh = GetPieceMesh(pieces[duplicateIndexCopy - 1]);
+            if (!IsPieceMeshChangeAllowed(duplicateIndexCopy))
+            {
+                flipStates[duplicateIndexCopy] = RandomizePillarPiece(
+                    pieces[duplicateIndexCopy],
+                    spawnStates[duplicateIndexCopy],
+                    duplicateIndexCopy,
+                    ref hasReferenceFootprint,
+                    ref referenceFootprint,
+                    avoidMesh,
+                    oppositeToLowerFlip: flipStates[duplicateIndexCopy - 1]);
+                continue;
+            }
+
+            flipStates[duplicateIndexCopy] = RandomizePillarPiece(
+                pieces[duplicateIndexCopy],
+                spawnStates[duplicateIndexCopy],
+                duplicateIndexCopy,
                 ref hasReferenceFootprint,
                 ref referenceFootprint,
                 avoidMesh);
         }
+    }
+
+    private bool IsPieceMeshChangeAllowed(int pieceIndex)
+    {
+        switch (pieceIndex)
+        {
+            case 0: return isFirstChanging;
+            case 1: return isSecondChanging;
+            case 2: return isThirdChanging;
+            case 3: return isFourthChanging;
+            case 4: return isFifthChanging;
+            case 5: return isSixthChanging;
+            case 6: return isSeventhChanging;
+            default: return true;
+        }
+    }
+
+    private static void RestoreSpawnMesh(Transform piece, PieceSpawnState spawn)
+    {
+        if (spawn.SpawnMesh == null)
+            return;
+
+        MeshFilter filter = piece.GetComponent<MeshFilter>();
+        if (filter != null)
+            filter.sharedMesh = spawn.SpawnMesh;
     }
 
     private static int FindAdjacentDuplicateIndex(IList<Transform> pieces, List<bool> flipStates)
@@ -281,19 +413,28 @@ public class WorldPillar : MonoBehaviour
     private bool RandomizePillarPiece(
         Transform piece,
         PieceSpawnState spawn,
+        int pieceIndex,
         ref bool hasReferenceFootprint,
         ref float referenceFootprint,
-        Mesh avoidMesh = null)
+        Mesh avoidMesh = null,
+        bool? oppositeToLowerFlip = null)
     {
         piece.localPosition = spawn.LocalPosition;
         piece.localRotation = spawn.LocalRotation;
         piece.localScale = spawn.LocalScale;
 
-        ApplyRandomVariant(piece, avoidMesh);
+        RestoreSpawnMesh(piece, spawn);
 
-        bool flipX = isXAxisFlip && Random.value < 0.5f;
+        if (IsPieceMeshChangeAllowed(pieceIndex))
+            ApplyRandomVariant(piece, avoidMesh);
 
-        if (alignPiecesToFirst && isScalable
+        bool flipX;
+        if (oppositeToLowerFlip.HasValue && isXAxisFlip)
+            flipX = !oppositeToLowerFlip.Value;
+        else
+            flipX = isXAxisFlip && Random.value < 0.5f;
+
+        if (isScalable
             && TryGetMeshFootprintSpan(piece, spawn.LocalRotation.eulerAngles.y, out float footprintSpan))
         {
             if (IsReferenceStackPiece(piece))
@@ -317,11 +458,21 @@ public class WorldPillar : MonoBehaviour
         {
             piece.localRotation = piece.localRotation * Quaternion.AngleAxis(180f, Vector3.right);
             Vector3 pos = spawn.LocalPosition;
-            pos.y += FlippedXLocalYOffset;
+            pos.y += GetFlipLocalYOffset(piece);
             piece.localPosition = pos;
         }
 
         return flipX;
+    }
+
+    private static float GetFlipLocalYOffset(Transform piece)
+    {
+        float meshHeight = FlippedXLocalYOffset;
+        MeshFilter filter = piece.GetComponent<MeshFilter>();
+        if (filter != null && filter.sharedMesh != null)
+            meshHeight = filter.sharedMesh.bounds.size.y;
+
+        return meshHeight * Mathf.Abs(piece.localScale.y);
     }
 
     private static Mesh GetPieceMesh(Transform piece)
