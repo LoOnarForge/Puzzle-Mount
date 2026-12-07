@@ -73,6 +73,12 @@ public class CameraFollow : MonoBehaviour
     [Tooltip("Ghost material for renderers under OcclusionDeviceMeshMarker. Add that marker on prefab roots that need this tint; DeviceHighlight does not control occlusion.")]
     public Material occlusionDeviceGhostMaterial;
 
+    [Tooltip("Materials on Custom/BuildingKitGhostTransition fade kit to ghost instead of swapping Occlusion Ghost Material.")]
+    public bool useGhostShaderTransition = true;
+
+    [Range(0f, 2f)]
+    public float ghostTransitionSeconds = 0.5f;
+
     [HideInInspector] [FormerlySerializedAs("occlusionInwardTilt")]
     public float occlusionInwardTilt = 0.35f;
 
@@ -337,6 +343,12 @@ public class CameraFollow : MonoBehaviour
     private Material deviceGhostSpriteMaterialRuntime;
     */
     private static readonly int GhostOpacityShaderId = Shader.PropertyToID("_GhostOpacity");
+    private const string GhostTransitionShaderName = "Custom/BuildingKitGhostTransition";
+    private static readonly int GhostBlendShaderId = Shader.PropertyToID("_GhostBlend");
+    private Shader ghostTransitionShader;
+    private bool hasWarnedMissingGhostTransitionShader;
+    private readonly Dictionary<Renderer, float> ghostTransitionBlendByRenderer = new Dictionary<Renderer, float>();
+    private readonly List<Renderer> ghostTransitionRenderersScratch = new List<Renderer>();
     /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
     private static readonly int GhostTintColorId = Shader.PropertyToID("_TintColor");
     private static readonly int GhostLightInfluenceId = Shader.PropertyToID("_LightInfluence");
@@ -1244,7 +1256,13 @@ public class CameraFollow : MonoBehaviour
             }
 
             for (int i = 0; i < tempRestoreList.Count; i++)
-                RestoreProximityHiddenRenderer(tempRestoreList[i]);
+            {
+                Renderer renderer = tempRestoreList[i];
+                if (ghostTransitionBlendByRenderer.ContainsKey(renderer))
+                    continue;
+
+                RestoreProximityHiddenRenderer(renderer);
+            }
         }
 
         /* TEMPORARILY DISABLED (Runodes & Devices excluded from occlusion)
@@ -1264,12 +1282,15 @@ public class CameraFollow : MonoBehaviour
             }
             */
 
-            if (proximityHiddenRenderers.ContainsKey(renderer))
+            if (proximityHiddenRenderers.ContainsKey(renderer)
+                && !ghostTransitionBlendByRenderer.ContainsKey(renderer))
                 TryRefreshOcclusionGhostMaterialIfNeeded(in cache);
 
             EnsureOcclusionTrackingStarted(in cache);
             ApplyOcclusionGhostOpacityToRenderer(in cache);
         }
+
+        UpdateGhostTransitions();
     }
 
     private bool TryBuildLocalCameraOcclusionVolume()
@@ -2746,6 +2767,9 @@ public class CameraFollow : MonoBehaviour
         if (renderer == null)
             return;
 
+        if (ghostTransitionBlendByRenderer.ContainsKey(renderer))
+            return;
+
         Material expectedGhost = GetOcclusionGhostMaterialForRenderer(in cache);
         bool expectsGhostSwap = expectedGhost != null;
         bool hasGhostSwap = ghostSwappedOriginalMaterials.ContainsKey(renderer);
@@ -2810,6 +2834,9 @@ public class CameraFollow : MonoBehaviour
             return;
         }
 
+        if (useGhostShaderTransition && TryStartGhostTransition(renderer))
+            return;
+
         proximityHiddenRenderers[renderer] = renderer.shadowCastingMode;
 
         Material[] originalMaterials = renderer.sharedMaterials;
@@ -2846,56 +2873,13 @@ public class CameraFollow : MonoBehaviour
 
         opacity = Mathf.Clamp01(opacity);
         occlusionGhostPropertyBlock.SetFloat(GhostOpacityShaderId, opacity);
+        if (ghostTransitionBlendByRenderer.TryGetValue(renderer, out float ghostBlend))
+            occlusionGhostPropertyBlock.SetFloat(GhostBlendShaderId, ghostBlend);
+
         renderer.SetPropertyBlock(occlusionGhostPropertyBlock);
 
         renderer.shadowCastingMode = opacity <= 0.02f ? ShadowCastingMode.Off : ShadowCastingMode.On;
     }
-
-#if false
-    // ====================================================================================
-    // SHELVED: SMOOTH GHOST TRANSITION (reference only, disabled, deal with later)
-    // ====================================================================================
-    // Idea: instead of hard-swapping the block's material to "Ghost Camera Occlusion", the block keeps its own
-    // material, which uses shader Custom/BuildingKitGhostTransition (Assets/-- MATERIALS/Shaders). That shader
-    // draws the kit look (base map + normal map, lit) and the ghost look (tint/rim/light shading from
-    // Custom/OcclusionGhost) in two passes, controlled by the float _GhostBlend (0 = kit, 1 = ghost).
-    // CameraFollow only moves _GhostBlend over time, at a speed set by a 0-2 second slider.
-    //
-    // How it was wired into this script (all of it removed/disabled again):
-    //  1. Inspector: bool useGhostShaderTransition + [Range(0,2)] float ghostTransitionSeconds.
-    //  2. State: Dictionary<Renderer,float> ghostTransitionBlendByRenderer (current blend per renderer),
-    //     a scratch List<Renderer>, cached Shader, static int GhostBlendShaderId = PropertyToID("_GhostBlend").
-    //  3. EnsureOcclusionTrackingStarted: right after the "ghostMaterial == null" early return and before the
-    //     hard swap, call "if (useGhostShaderTransition && TryStartGhostTransition(renderer)) return;".
-    //     TryStartGhostTransition only accepts renderers whose materials ALL use the transition shader. It
-    //     registers the renderer in proximityHiddenRenderers + ghostSwappedOriginalMaterials (so all existing
-    //     restore logic still works) and blend[renderer] = 0. It does NOT swap any material.
-    //     (Earlier attempt required URP Lit materials and failed: the user's material was already on the new
-    //     shader, so it was rejected and the hard swap happened.)
-    //  4. ApplyOcclusionGhostOpacityToRenderer: before SetPropertyBlock also
-    //     SetFloat(GhostBlendShaderId, blend[renderer]) if the renderer is in the blend dictionary.
-    //  5. UpdateLocalCameraOcclusionMeshHide:
-    //       - in the "restore renderers that left the volume" loop, skip renderers in the blend dictionary
-    //         (they fade out first);
-    //       - in the frameHiddenRenderers loop, skip TryRefreshOcclusionGhostMaterialIfNeeded for them;
-    //       - after the loop call UpdateGhostTransitions().
-    //  6. UpdateGhostTransitions (below): each frame MoveTowards blend to 1 if renderer is in
-    //     frameHiddenRenderers else 0 (step = Time.deltaTime / seconds, instant at 0). For renderers that left
-    //     the volume it also pushes _GhostOpacity=1 and the blend into the property block. At blend 0 and not
-    //     occluding it calls RestoreProximityHiddenRenderer (normal restore).
-    //  7. RestoreProximityHiddenRenderer / RestoreAllHiddenMeshes also Remove/Clear the blend dictionary.
-    // Ghost look is edited on the kit material itself (_TintColor, _RimColor, _RimPower, _LightInfluence,
-    // _GhostCull) - no runtime copying. Known limits: no lightmaps in the kit layer, transparent-queue sorting.
-    //
-    // Fields and inspector settings that were added:
-    //   public bool useGhostShaderTransition = false;
-    //   [Range(0f, 2f)] public float ghostTransitionSeconds = 0.5f;
-    //   private const string GhostTransitionShaderName = "Custom/BuildingKitGhostTransition";
-    //   private static readonly int GhostBlendShaderId = Shader.PropertyToID("_GhostBlend");
-    //   private Shader ghostTransitionShader;
-    //   private bool hasWarnedMissingGhostTransitionShader;
-    //   private readonly Dictionary<Renderer, float> ghostTransitionBlendByRenderer = new Dictionary<Renderer, float>();
-    //   private readonly List<Renderer> ghostTransitionRenderersScratch = new List<Renderer>();
 
     private bool TryStartGhostTransition(Renderer renderer)
     {
@@ -2958,13 +2942,12 @@ public class CameraFollow : MonoBehaviour
 
             if (!wantsGhost && blend <= 0f)
             {
-                RestoreProximityHiddenRenderer(renderer); // fully back to kit look: real original materials again
+                RestoreProximityHiddenRenderer(renderer);
                 continue;
             }
 
             ghostTransitionBlendByRenderer[renderer] = blend;
 
-            // Renderers no longer in the volume are not touched by ApplyOcclusionGhostOpacityToRenderer, so push the blend here.
             if (!wantsGhost && occlusionGhostPropertyBlock != null)
             {
                 occlusionGhostPropertyBlock.SetFloat(GhostOpacityShaderId, 1f);
@@ -2973,7 +2956,6 @@ public class CameraFollow : MonoBehaviour
             }
         }
     }
-#endif
 
     private void RestoreProximityHiddenRenderer(Renderer renderer)
     {
@@ -2987,6 +2969,7 @@ public class CameraFollow : MonoBehaviour
 
         proximityHiddenRenderers.Remove(renderer);
         ghostSwappedOriginalMaterials.Remove(renderer);
+        ghostTransitionBlendByRenderer.Remove(renderer);
     }
 
     private static void FinalizeOcclusionRestorePropertyBlock(Renderer renderer)
@@ -3007,6 +2990,7 @@ public class CameraFollow : MonoBehaviour
     {
         if (proximityHiddenRenderers.Count == 0
             && ghostSwappedOriginalMaterials.Count == 0
+            && ghostTransitionBlendByRenderer.Count == 0
             && nearCameraHardHiddenRenderers.Count == 0
             && frameHiddenRenderers.Count == 0)
             return;
@@ -3028,6 +3012,7 @@ public class CameraFollow : MonoBehaviour
 
         proximityHiddenRenderers.Clear();
         ghostSwappedOriginalMaterials.Clear();
+        ghostTransitionBlendByRenderer.Clear();
         RestoreAllNearCameraHardHiddenRenderers();
         frameHiddenRenderers.Clear();
     }
