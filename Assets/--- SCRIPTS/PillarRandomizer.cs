@@ -33,7 +33,6 @@ public class PillarRandomizerSettingsSnapshot
 {
     public bool IsColliderEnabled;
     public bool IsXAxisFlip;
-    public bool IsScalable;
     public bool IsSameMaterial;
     public PillarColumnYRotationMode ColumnYRotationMode;
     public int StackPieceCount;
@@ -57,8 +56,10 @@ public class PillarRandomizer : MonoBehaviour
     private static readonly Vector3 PillarPieceDefaultLocalScale = new Vector3(100f, 100f, 100f);
 
     private const float PieceStackSpacingMeters = 1f;
-    private const float FlippedPieceLiftMeters = 1f;
-    private const float StretchedStackLiftMeters = 1f;
+    private const float StretchedHeightMultiplier = 2f;
+    private const float FlipAngleDegrees = 180f;
+    private const float MinValidScaleY = 0.0001f;
+    private const float PositionEpsilonSqr = 0.0000001f;
     private const int MaxAdjacentDuplicateResolveAttempts = 64;
 
     private struct PieceSpawnState
@@ -72,7 +73,6 @@ public class PillarRandomizer : MonoBehaviour
     [FormerlySerializedAs("isMeshEnabled")]
     [SerializeField] private bool isColliderEnabled;
     [SerializeField] private bool isXAxisFlip;
-    [SerializeField] private bool isScalable;
     [SerializeField] private bool isSameMaterial;
     [SerializeField] private PillarColumnYRotationMode columnYRotationMode = PillarColumnYRotationMode.Hexagon;
 
@@ -85,6 +85,7 @@ public class PillarRandomizer : MonoBehaviour
     [SerializeField] private Transform[] stackPieceSlots = new Transform[MaxStackPieces];
 
     [SerializeField] private PillarStackPieceSettings[] stackPieceSettings = new PillarStackPieceSettings[MaxStackPieces];
+    [SerializeField, HideInInspector] private bool[] appliedStretchStates = new bool[MaxStackPieces];
 
     [Space(30)]
     [SerializeField] private Material[] materials;
@@ -99,21 +100,37 @@ public class PillarRandomizer : MonoBehaviour
 
     private readonly Dictionary<Mesh, List<GameObject>> meshToVariantPool = new Dictionary<Mesh, List<GameObject>>();
     private readonly PieceSpawnState[] spawnBaselines = new PieceSpawnState[MaxStackPieces];
+    private readonly Transform[] spawnBaselinePiece = new Transform[MaxStackPieces];
     private readonly bool[] spawnBaselineCaptured = new bool[MaxStackPieces];
+    private readonly bool[] stackFlipLocked = new bool[MaxStackPieces];
+    private readonly bool[] stackFlipValues = new bool[MaxStackPieces];
+    private readonly int[] stackFlipRandomizationKey = new int[MaxStackPieces];
+
+    private PillarColumnYRotationMode lastColumnRotationMode;
+    private int columnRotationStep = -1;
 
     private void OnEnable()
     {
         ApplyReferenceChildVisibility();
+
+        if (Application.isPlaying)
+            ApplyPlayModeColumnLayout();
     }
 
     private void OnValidate()
     {
         stackPieceCount = Mathf.Clamp(stackPieceCount, 1, MaxStackPieces);
         EnsureSettingsArraySize();
-#if UNITY_EDITOR
-        if (!Application.isPlaying)
-            ApplyPillar();
-#endif
+    }
+
+    public void RegisterStackSlotAssignments()
+    {
+        EnsureSettingsArraySize();
+
+        Transform[] pieces = ResolveStackPiecesForSlots();
+        SetStackPieceActiveStates(pieces);
+        CaptureLayoutBaselinesIfNeeded(pieces, stackPieceCount);
+        ApplyReferenceChildVisibility();
     }
 
     public void ApplyPillar()
@@ -132,16 +149,6 @@ public class PillarRandomizer : MonoBehaviour
         int count = stackPieceCount;
 
         CaptureLayoutBaselinesIfNeeded(pieces, count);
-
-        float referenceFootprint = 0f;
-        bool hasReferenceFootprint = false;
-        if (isScalable
-            && referenceChild != null
-            && TryGetMeshFootprintSpan(referenceChild, referenceChild.localRotation.eulerAngles.y, out float refSpan))
-        {
-            referenceFootprint = refSpan;
-            hasReferenceFootprint = true;
-        }
 
         var flipStates = new bool[count];
         Quaternion columnYRotationOffset = PickRandomColumnYRotationOffset();
@@ -166,19 +173,13 @@ public class PillarRandomizer : MonoBehaviour
             ResetPieceToBaseline(piece, spawnBaselines[i]);
             ApplyMeshFromSettings(piece, settings);
             ApplyColumnYRotationOffset(piece, spawnBaselines[i], columnYRotationOffset);
-            flipStates[i] = ApplyFlipAndScale(
-                piece,
-                spawnBaselines[i],
-                null,
-                ref hasReferenceFootprint,
-                ref referenceFootprint);
+            flipStates[i] = ApplyStackFlip(piece, i, null);
         }
 
-        ResolveAdjacentDuplicates(pieces, count, flipStates, columnYRotationOffset, ref hasReferenceFootprint, ref referenceFootprint);
+        ResolveAdjacentDuplicates(pieces, count, flipStates, columnYRotationOffset);
 
-        bool[] layoutFlipStates = flipStates;
-        ApplyStackColumnPositions(pieces, count, layoutFlipStates);
         ApplyStretchStackLayout(pieces, count);
+        ApplyStackPositionsFromReference(pieces, count, flipStates);
 
         Material sharedMaterial = isSameMaterial ? PickRandomMaterial() : null;
 
@@ -223,29 +224,13 @@ public class PillarRandomizer : MonoBehaviour
     private Transform[] ResolveStackPiecesForSlots()
     {
         var resolved = new Transform[MaxStackPieces];
+        var seen = new HashSet<Transform>();
 
         for (int i = 0; i < MaxStackPieces; i++)
         {
             Transform assigned = stackPieceSlots[i];
-            if (assigned != null && assigned != referenceChild)
+            if (assigned != null && assigned != referenceChild && seen.Add(assigned))
                 resolved[i] = assigned;
-        }
-
-        int ordinal = 0;
-        for (int c = 0; c < transform.childCount; c++)
-        {
-            Transform child = transform.GetChild(c);
-            if (child == null || child == referenceChild)
-                continue;
-
-            while (ordinal < MaxStackPieces && resolved[ordinal] != null)
-                ordinal++;
-
-            if (ordinal >= MaxStackPieces)
-                break;
-
-            resolved[ordinal] = child;
-            ordinal++;
         }
 
         return resolved;
@@ -253,15 +238,25 @@ public class PillarRandomizer : MonoBehaviour
 
     private void SetStackPieceActiveStates(Transform[] pieces)
     {
-        for (int i = 0; i < MaxStackPieces; i++)
+        int visibleCount = stackPieceCount;
+        var shouldBeActive = new HashSet<Transform>();
+
+        for (int i = 0; i < visibleCount && i < MaxStackPieces; i++)
         {
             Transform piece = pieces[i];
-            if (piece == null || piece == referenceChild)
+            if (piece != null && piece != referenceChild)
+                shouldBeActive.Add(piece);
+        }
+
+        for (int c = 0; c < transform.childCount; c++)
+        {
+            Transform child = transform.GetChild(c);
+            if (child == null || child == referenceChild)
                 continue;
 
-            bool active = i < stackPieceCount;
-            if (piece.gameObject.activeSelf != active)
-                piece.gameObject.SetActive(active);
+            bool active = shouldBeActive.Contains(child);
+            if (child.gameObject.activeSelf != active)
+                child.gameObject.SetActive(active);
         }
     }
 
@@ -270,14 +265,19 @@ public class PillarRandomizer : MonoBehaviour
         if (referenceChild == null)
             return;
 
+        if (Application.isPlaying)
+        {
+            referenceChild.gameObject.SetActive(false);
+            return;
+        }
+
         referenceChild.gameObject.SetActive(true);
 
-        bool show = !Application.isPlaying;
         foreach (Renderer r in referenceChild.GetComponentsInChildren<Renderer>(true))
-            r.enabled = show;
+            r.enabled = true;
 
         foreach (Collider c in referenceChild.GetComponentsInChildren<Collider>(true))
-            c.enabled = show;
+            c.enabled = true;
     }
 
     public List<GameObject> GetPoolForCategory(PillarPieceCategory category)
@@ -308,7 +308,6 @@ public class PillarRandomizer : MonoBehaviour
         {
             IsColliderEnabled = isColliderEnabled,
             IsXAxisFlip = isXAxisFlip,
-            IsScalable = isScalable,
             IsSameMaterial = isSameMaterial,
             ColumnYRotationMode = columnYRotationMode,
             StackPieceCount = stackPieceCount,
@@ -345,7 +344,6 @@ public class PillarRandomizer : MonoBehaviour
 
         isColliderEnabled = snapshot.IsColliderEnabled;
         isXAxisFlip = snapshot.IsXAxisFlip;
-        isScalable = snapshot.IsScalable;
         isSameMaterial = snapshot.IsSameMaterial;
         columnYRotationMode = snapshot.ColumnYRotationMode;
         stackPieceCount = snapshot.StackPieceCount;
@@ -399,8 +397,14 @@ public class PillarRandomizer : MonoBehaviour
         for (int i = 0; i < MaxStackPieces; i++)
         {
             spawnBaselines[i] = default;
+            spawnBaselinePiece[i] = null;
             spawnBaselineCaptured[i] = false;
+            stackFlipLocked[i] = false;
+            stackFlipValues[i] = false;
+            stackFlipRandomizationKey[i] = 0;
         }
+
+        columnRotationStep = -1;
     }
 
     private void EnsureSettingsArraySize()
@@ -434,6 +438,18 @@ public class PillarRandomizer : MonoBehaviour
 
             stackPieceSlots = resizedSlots;
         }
+
+        if (appliedStretchStates == null || appliedStretchStates.Length != MaxStackPieces)
+        {
+            var resizedStretch = new bool[MaxStackPieces];
+            if (appliedStretchStates != null)
+            {
+                for (int i = 0; i < Mathf.Min(appliedStretchStates.Length, MaxStackPieces); i++)
+                    resizedStretch[i] = appliedStretchStates[i];
+            }
+
+            appliedStretchStates = resizedStretch;
+        }
     }
 
     private void CaptureLayoutBaselinesIfNeeded(Transform[] pieces, int count)
@@ -441,58 +457,95 @@ public class PillarRandomizer : MonoBehaviour
         for (int i = 0; i < count; i++)
         {
             Transform piece = pieces[i];
-            if (piece == null || spawnBaselineCaptured[i])
+            if (piece == null)
                 continue;
+
+            if (spawnBaselineCaptured[i] && spawnBaselinePiece[i] != piece)
+            {
+                spawnBaselineCaptured[i] = false;
+                stackFlipLocked[i] = false;
+                appliedStretchStates[i] = false;
+            }
+
+            if (spawnBaselineCaptured[i])
+                continue;
+
+            Quaternion baseRotation = piece.localRotation;
+            if (IsPieceXFlipped(piece))
+                baseRotation *= Quaternion.Euler(FlipAngleDegrees, 0f, 0f);
 
             spawnBaselines[i] = new PieceSpawnState
             {
                 LocalPosition = piece.localPosition,
-                LocalRotation = piece.localRotation,
+                LocalRotation = baseRotation,
                 LocalScale = piece.localScale,
                 SpawnMesh = GetPieceMesh(piece)
             };
+            spawnBaselinePiece[i] = piece;
             spawnBaselineCaptured[i] = true;
         }
     }
 
-    private bool TryGetStackSlotLocalPosition(int stackIndex, bool[] flipStates, out Vector3 localPosition)
+    private void ApplyPlayModeColumnLayout()
     {
-        localPosition = default;
-        if (referenceChild == null || stackIndex < 0 || stackIndex >= MaxStackPieces)
-            return false;
+        Transform[] pieces = ResolveStackPiecesForSlots();
+        int count = stackPieceCount;
+        var flipStates = new bool[count];
 
-        localPosition = referenceChild.localPosition;
-        localPosition.y += stackIndex * PieceStackSpacingMeters;
-        localPosition.y += GetStretchLiftBelowIndex(stackIndex);
+        for (int i = 0; i < count; i++)
+            flipStates[i] = pieces[i] != null && IsPieceXFlipped(pieces[i]);
 
-        if (flipStates != null && stackIndex < flipStates.Length && flipStates[stackIndex])
-            localPosition.y += FlippedPieceLiftMeters;
-
-        return true;
+        ApplyStackPositionsFromReference(pieces, count, flipStates);
     }
 
-    private void ApplyStackColumnPositions(Transform[] pieces, int count, bool[] flipStates)
+    private void ApplyStackPositionsFromReference(Transform[] pieces, int count, bool[] flipStates)
     {
+        if (referenceChild == null)
+            return;
+
+        Vector3 refPos = referenceChild.localPosition;
+        float currentY = refPos.y;
+
         for (int i = 0; i < count; i++)
         {
             Transform piece = pieces[i];
-            if (piece == null || !TryGetStackSlotLocalPosition(i, flipStates, out Vector3 localPosition))
+            if (piece == null)
                 continue;
 
-            piece.localPosition = localPosition;
+            float pieceHeight = GetPieceHeightMeters(piece);
+            bool isFlipped = flipStates != null && i < flipStates.Length && flipStates[i];
+
+            Vector3 pos = refPos;
+            pos.y = currentY + (isFlipped ? pieceHeight : 0f);
+
+            if ((piece.localPosition - pos).sqrMagnitude > PositionEpsilonSqr)
+                piece.localPosition = pos;
+
+            currentY += pieceHeight;
         }
     }
 
-    private float GetStretchLiftBelowIndex(int stackIndex)
+    private static bool IsPieceXFlipped(Transform piece)
     {
-        float lift = 0f;
-        for (int j = 0; j < stackIndex; j++)
-        {
-            if (stackPieceSettings[j].isStretched)
-                lift += StretchedStackLiftMeters;
-        }
+        return (piece.localRotation * Vector3.up).y < 0f;
+    }
 
-        return lift;
+    private float GetReferenceScaleY()
+    {
+        if (referenceChild != null && Mathf.Abs(referenceChild.localScale.y) > MinValidScaleY)
+            return Mathf.Abs(referenceChild.localScale.y);
+
+        return PillarPieceDefaultLocalScale.y;
+    }
+
+    private float GetPieceHeightMeters(Transform piece)
+    {
+        float referenceScaleY = GetReferenceScaleY();
+        float pieceScaleY = Mathf.Abs(piece.localScale.y);
+        if (pieceScaleY <= MinValidScaleY)
+            return PieceStackSpacingMeters;
+
+        return PieceStackSpacingMeters * (pieceScaleY / referenceScaleY);
     }
 
     private void ApplyStretchStackLayout(Transform[] pieces, int count)
@@ -503,32 +556,22 @@ public class PillarRandomizer : MonoBehaviour
             if (piece == null)
                 continue;
 
-            float baseY = spawnBaselineCaptured[i]
-                ? spawnBaselines[i].LocalScale.y
-                : PillarPieceDefaultLocalScale.y;
-
-            if (!stackPieceSettings[i].isStretched)
-            {
-                Vector3 scale = piece.localScale;
-                scale.y = baseY;
-                piece.localScale = scale;
+            bool wantStretched = stackPieceSettings[i].isStretched;
+            if (appliedStretchStates[i] == wantStretched)
                 continue;
-            }
 
-            Vector3 worldPosition = piece.position;
-
-            Vector3 stretchedScale = piece.localScale;
-            stretchedScale.y = baseY * 2f;
-            piece.localScale = stretchedScale;
-
-            piece.position = worldPosition;
+            Vector3 scale = piece.localScale;
+            scale.y = wantStretched
+                ? scale.y * StretchedHeightMultiplier
+                : scale.y / StretchedHeightMultiplier;
+            piece.localScale = scale;
+            appliedStretchStates[i] = wantStretched;
         }
     }
 
     private static void ResetPieceToBaseline(Transform piece, PieceSpawnState baseline)
     {
         piece.localRotation = baseline.LocalRotation;
-        piece.localScale = baseline.LocalScale;
 
         MeshFilter filter = GetPieceMeshFilter(piece);
         if (filter != null && baseline.SpawnMesh != null)
@@ -556,18 +599,38 @@ public class PillarRandomizer : MonoBehaviour
             filter.sharedMesh = mesh;
     }
 
-    private bool ApplyFlipAndScale(
-        Transform piece,
-        PieceSpawnState baseline,
-        bool? oppositeToLowerFlip,
-        ref bool hasReferenceFootprint,
-        ref float referenceFootprint)
+    private static int GetStackPieceRandomizationKey(PillarStackPieceSettings settings)
     {
-        bool flipX = oppositeToLowerFlip.HasValue && isXAxisFlip
-            ? !oppositeToLowerFlip.Value
-            : isXAxisFlip && Random.value < 0.5f;
+        return ((int)settings.category * 397) ^ settings.variantIndex;
+    }
 
-        ApplyFootprintScaleToPiece(piece, baseline, ref hasReferenceFootprint, ref referenceFootprint);
+    private bool ApplyStackFlip(Transform piece, int stackIndex, bool? oppositeToLowerFlip)
+    {
+        bool flipX;
+        if (!isXAxisFlip)
+        {
+            flipX = false;
+        }
+        else if (oppositeToLowerFlip.HasValue)
+        {
+            flipX = !oppositeToLowerFlip.Value;
+            stackFlipValues[stackIndex] = flipX;
+            stackFlipLocked[stackIndex] = true;
+            stackFlipRandomizationKey[stackIndex] = GetStackPieceRandomizationKey(stackPieceSettings[stackIndex]);
+        }
+        else
+        {
+            int key = GetStackPieceRandomizationKey(stackPieceSettings[stackIndex]);
+            if (stackFlipLocked[stackIndex] && stackFlipRandomizationKey[stackIndex] == key)
+                flipX = stackFlipValues[stackIndex];
+            else
+            {
+                flipX = Random.value < 0.5f;
+                stackFlipValues[stackIndex] = flipX;
+                stackFlipLocked[stackIndex] = true;
+                stackFlipRandomizationKey[stackIndex] = key;
+            }
+        }
 
         ApplyPieceYawAndXFlip(piece, piece.localRotation.eulerAngles.y, flipX);
 
@@ -576,7 +639,7 @@ public class PillarRandomizer : MonoBehaviour
 
     private static void ApplyPieceYawAndXFlip(Transform piece, float yawDegrees, bool flipX)
     {
-        float pitchX = flipX ? 180f : 0f;
+        float pitchX = flipX ? FlipAngleDegrees : 0f;
         piece.localRotation = Quaternion.Euler(pitchX, yawDegrees, 0f);
     }
 
@@ -585,31 +648,16 @@ public class PillarRandomizer : MonoBehaviour
         return baseline.LocalRotation.eulerAngles.y + columnOffset.eulerAngles.y;
     }
 
-    private void ApplyFootprintScaleToPiece(
-        Transform piece,
-        PieceSpawnState baseline,
-        ref bool hasReferenceFootprint,
-        ref float referenceFootprint)
-    {
-        if (!isScalable || !hasReferenceFootprint || !UsesBeveledVariantPool(piece))
-            return;
-
-        if (!TryGetMeshFootprintSpan(piece, piece.localRotation.eulerAngles.y, out float footprintSpan)
-            || footprintSpan <= 0.0001f)
-            return;
-
-        float scaleMul = referenceFootprint / footprintSpan;
-        piece.localScale = new Vector3(
-            baseline.LocalScale.x * scaleMul,
-            baseline.LocalScale.y,
-            baseline.LocalScale.z * scaleMul);
-    }
-
     private Quaternion PickRandomColumnYRotationOffset()
     {
         int sides = (int)columnYRotationMode;
-        int step = Random.Range(0, sides);
-        return Quaternion.Euler(0f, step * (360f / sides), 0f);
+        if (columnRotationStep < 0 || lastColumnRotationMode != columnYRotationMode)
+        {
+            columnRotationStep = Random.Range(0, sides);
+            lastColumnRotationMode = columnYRotationMode;
+        }
+
+        return Quaternion.Euler(0f, columnRotationStep * (360f / sides), 0f);
     }
 
     private static void ApplyColumnYRotationOffset(
@@ -624,9 +672,7 @@ public class PillarRandomizer : MonoBehaviour
         Transform[] pieces,
         int count,
         bool[] flipStates,
-        Quaternion columnYRotationOffset,
-        ref bool hasReferenceFootprint,
-        ref float referenceFootprint)
+        Quaternion columnYRotationOffset)
     {
         var list = new List<Transform>(count);
         var flipList = new List<bool>(count);
@@ -654,12 +700,7 @@ public class PillarRandomizer : MonoBehaviour
             ApplyMeshFromSettings(upper, settings);
             ApplyColumnYRotationOffset(upper, baseline, columnYRotationOffset);
 
-            bool flipped = ApplyFlipAndScale(
-                upper,
-                baseline,
-                flipList[duplicateIndex - 1],
-                ref hasReferenceFootprint,
-                ref referenceFootprint);
+            bool flipped = ApplyStackFlip(upper, duplicateIndex, flipList[duplicateIndex - 1]);
             flipList[duplicateIndex] = flipped;
             flipStates[duplicateIndex] = flipped;
 
@@ -667,17 +708,11 @@ public class PillarRandomizer : MonoBehaviour
             {
                 flipList[duplicateIndex] = !flipList[duplicateIndex];
                 flipStates[duplicateIndex] = flipList[duplicateIndex];
-                ApplyPieceYawAndXFlip(upper, upper.localRotation.eulerAngles.y, flipList[duplicateIndex]);
+                stackFlipValues[duplicateIndex] = flipList[duplicateIndex];
+                stackFlipLocked[duplicateIndex] = true;
+                ApplyPieceYawAndXFlip(upper, GetCombinedColumnYawDegrees(baseline, columnYRotationOffset), flipList[duplicateIndex]);
             }
         }
-    }
-
-    private bool UsesBeveledVariantPool(Transform piece)
-    {
-        Mesh mesh = GetPieceMesh(piece);
-        return mesh != null
-               && meshToVariantPool.TryGetValue(mesh, out List<GameObject> pool)
-               && ReferenceEquals(pool, basicPillarBeveled);
     }
 
     private void EnsureMeshLookup()
@@ -822,37 +857,4 @@ public class PillarRandomizer : MonoBehaviour
         return filter != null ? filter.sharedMesh : null;
     }
 
-    private static bool TryGetMeshFootprintSpan(Transform piece, float yawDegrees, out float footprintSpan)
-    {
-        footprintSpan = 0f;
-        Mesh mesh = GetPieceMesh(piece);
-        if (mesh == null)
-            return false;
-
-        Bounds bounds = mesh.bounds;
-        Quaternion yaw = Quaternion.Euler(0f, yawDegrees, 0f);
-        float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
-        float minZ = float.PositiveInfinity, maxZ = float.NegativeInfinity;
-
-        Vector3 center = bounds.center;
-        Vector3 extents = bounds.extents;
-        for (int sx = -1; sx <= 1; sx += 2)
-        {
-            for (int sy = -1; sy <= 1; sy += 2)
-            {
-                for (int sz = -1; sz <= 1; sz += 2)
-                {
-                    Vector3 corner = center + Vector3.Scale(extents, new Vector3(sx, sy, sz));
-                    Vector3 rotated = yaw * corner;
-                    minX = Mathf.Min(minX, rotated.x);
-                    maxX = Mathf.Max(maxX, rotated.x);
-                    minZ = Mathf.Min(minZ, rotated.z);
-                    maxZ = Mathf.Max(maxZ, rotated.z);
-                }
-            }
-        }
-
-        footprintSpan = Mathf.Max(maxX - minX, maxZ - minZ);
-        return footprintSpan > 0.0001f;
-    }
 }

@@ -41,14 +41,12 @@ public class PillarRandomizerEditor : Editor
 
         EditorGUILayout.Space(8);
 
+        EditorGUI.BeginChangeCheck();
+
         DrawProperty("isColliderEnabled");
         DrawProperty("isXAxisFlip");
-        DrawProperty("isScalable");
         DrawProperty("isSameMaterial");
         DrawProperty("columnYRotationMode");
-
-        EditorGUILayout.Space(15);
-        DrawProperty("referenceChild");
 
         EditorGUILayout.Space(15);
         SerializedProperty countProp = serializedObject.FindProperty("stackPieceCount");
@@ -56,7 +54,6 @@ public class PillarRandomizerEditor : Editor
 
         int count = countProp.intValue;
 
-        SerializedProperty slots = serializedObject.FindProperty("stackPieceSlots");
         SerializedProperty settings = serializedObject.FindProperty("stackPieceSettings");
 
         for (int i = 0; i < count; i++)
@@ -93,21 +90,33 @@ public class PillarRandomizerEditor : Editor
         DrawProperty("zigPillar");
         DrawProperty("zigzagPillar");
 
-        EditorGUILayout.Space(15);
+        bool layoutSettingsChanged = EditorGUI.EndChangeCheck();
+
+        EditorGUILayout.Space(20);
+
+        EditorGUI.BeginChangeCheck();
+        DrawProperty("referenceChild");
+
+        EditorGUILayout.Space(20);
         EditorGUILayout.LabelField("Stack piece transforms (10 slots)", EditorStyles.boldLabel);
+        SerializedProperty slots = serializedObject.FindProperty("stackPieceSlots");
         for (int i = 0; i < PillarRandomizer.MaxStackPieces; i++)
         {
             if (i < slots.arraySize)
                 EditorGUILayout.PropertyField(slots.GetArrayElementAtIndex(i), new GUIContent($"Slot {i + 1}"));
         }
 
+        bool slotAssignmentsChanged = EditorGUI.EndChangeCheck();
+
         serializedObject.ApplyModifiedProperties();
 
-        if (GUI.changed)
-        {
+        if (slotAssignmentsChanged && !layoutSettingsChanged)
+            randomizer.RegisterStackSlotAssignments();
+        else if (layoutSettingsChanged)
             randomizer.ApplyPillar();
+
+        if (layoutSettingsChanged || slotAssignmentsChanged)
             EditorUtility.SetDirty(target);
-        }
     }
 
     private void DrawProperty(string name)
