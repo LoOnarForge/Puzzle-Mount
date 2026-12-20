@@ -13,7 +13,7 @@ public enum PillarPieceCategory
     Zigzag
 }
 
-public enum PillarColumnYRotationMode
+public enum PillarColumnStyle
 {
     Pentagon = 5,
     Hexagon = 6,
@@ -25,25 +25,38 @@ public class PillarStackPieceSettings
 {
     public PillarPieceCategory category = PillarPieceCategory.Basic;
     public int variantIndex;
-    public bool isStretched;
+    public int stretchLevel;
 }
 
 [System.Serializable]
 public class PillarRandomizerSettingsSnapshot
 {
     public bool IsColliderEnabled;
-    public bool IsXAxisFlip;
+    public bool IsAxisFlipped;
     public bool IsSameMaterial;
-    public PillarColumnYRotationMode ColumnYRotationMode;
+    public PillarColumnStyle ColumnStyle;
     public int StackPieceCount;
     public Material[] Materials;
-    public List<GameObject> BasicPillar = new List<GameObject>();
-    public List<GameObject> BasicPillarBeveled = new List<GameObject>();
-    public List<GameObject> InwardPillar = new List<GameObject>();
-    public List<GameObject> OutwardPillar = new List<GameObject>();
-    public List<GameObject> DiscPillar = new List<GameObject>();
-    public List<GameObject> ZigPillar = new List<GameObject>();
-    public List<GameObject> ZigzagPillar = new List<GameObject>();
+
+    public List<GameObject> PentagonBasicPillar = new List<GameObject>();
+    public List<GameObject> PentagonBasicPillarBeveled = new List<GameObject>();
+
+    public List<GameObject> HexagonBasicPillar = new List<GameObject>();
+    public List<GameObject> HexagonBasicPillarBeveled = new List<GameObject>();
+    public List<GameObject> HexagonInwardPillar = new List<GameObject>();
+    public List<GameObject> HexagonOutwardPillar = new List<GameObject>();
+    public List<GameObject> HexagonDiscPillar = new List<GameObject>();
+    public List<GameObject> HexagonZigPillar = new List<GameObject>();
+    public List<GameObject> HexagonZigzagPillar = new List<GameObject>();
+
+    public List<GameObject> OctagonBasicPillar = new List<GameObject>();
+    public List<GameObject> OctagonBasicPillarBeveled = new List<GameObject>();
+    public List<GameObject> OctagonInwardPillar = new List<GameObject>();
+    public List<GameObject> OctagonOutwardPillar = new List<GameObject>();
+    public List<GameObject> OctagonDiscPillar = new List<GameObject>();
+    public List<GameObject> OctagonZigPillar = new List<GameObject>();
+    public List<GameObject> OctagonZigzagPillar = new List<GameObject>();
+
     public PillarStackPieceSettings[] StackPieceSettings = new PillarStackPieceSettings[PillarRandomizer.MaxStackPieces];
 }
 
@@ -52,53 +65,87 @@ public class PillarRandomizer : MonoBehaviour
 {
     public const int MaxStackPieces = 10;
     public const int DefaultStackPieceCount = 5;
+    public const int MinStretchLevel = -1;
+    public const int MaxStretchLevel = 3;
 
     private static readonly Vector3 PillarPieceDefaultLocalScale = new Vector3(100f, 100f, 100f);
 
     private const float PieceStackSpacingMeters = 1f;
-    private const float StretchedHeightMultiplier = 2f;
+    private const float HalfScaleMultiplier = 0.5f;
+    private const float MeshUprightPitchDegrees = -90f;
     private const float FlipAngleDegrees = 180f;
-    private const float MinValidScaleY = 0.0001f;
+    private const float FullRotationDegrees = 360f;
+    private const float FlipRandomChance = 0.5f;
+    private const float MinValidScale = 0.0001f;
     private const float PositionEpsilonSqr = 0.0000001f;
+    private const float RotationEpsilonDegrees = 0.01f;
+    private const int CategoryHashMultiplier = 397;
     private const int MaxAdjacentDuplicateResolveAttempts = 64;
+
+    private static readonly PillarPieceCategory[] PentagonCategories =
+    {
+        PillarPieceCategory.Basic,
+        PillarPieceCategory.Beveled
+    };
+
+    private static readonly PillarPieceCategory[] FullCategories =
+    {
+        PillarPieceCategory.Basic,
+        PillarPieceCategory.Beveled,
+        PillarPieceCategory.Inward,
+        PillarPieceCategory.Outward,
+        PillarPieceCategory.Disc,
+        PillarPieceCategory.Zig,
+        PillarPieceCategory.Zigzag
+    };
+
+    private static readonly Quaternion MeshUprightRotation = Quaternion.Euler(MeshUprightPitchDegrees, 0f, 0f);
 
     private struct PieceSpawnState
     {
-        public Vector3 LocalPosition;
-        public Quaternion LocalRotation;
-        public Vector3 LocalScale;
         public Mesh SpawnMesh;
     }
 
     [FormerlySerializedAs("isMeshEnabled")]
     [SerializeField] private bool isColliderEnabled;
-    [SerializeField] private bool isXAxisFlip;
+    [FormerlySerializedAs("isXAxisFlip")]
+    [SerializeField] private bool isAxisFlipped;
     [SerializeField] private bool isSameMaterial;
-    [SerializeField] private PillarColumnYRotationMode columnYRotationMode = PillarColumnYRotationMode.Hexagon;
+    [FormerlySerializedAs("columnYRotationMode")]
+    [SerializeField] private PillarColumnStyle columnStyle = PillarColumnStyle.Hexagon;
 
-    [Space(30)]
     [SerializeField] private Transform referenceChild;
-
-    [Space(30)]
     [SerializeField] private int stackPieceCount = 1;
-
-    [SerializeField] private Transform[] stackPieceSlots = new Transform[MaxStackPieces];
-
     [SerializeField] private PillarStackPieceSettings[] stackPieceSettings = new PillarStackPieceSettings[MaxStackPieces];
-    [SerializeField, HideInInspector] private bool[] appliedStretchStates = new bool[MaxStackPieces];
 
-    [Space(30)]
+    [SerializeField] private List<GameObject> pentagonBasicPillar = new List<GameObject>();
+    [SerializeField] private List<GameObject> pentagonBasicPillarBeveled = new List<GameObject>();
+
+    [FormerlySerializedAs("basicPillar")]
+    [SerializeField] private List<GameObject> hexagonBasicPillar = new List<GameObject>();
+    [FormerlySerializedAs("basicPillarBeveled")]
+    [SerializeField] private List<GameObject> hexagonBasicPillarBeveled = new List<GameObject>();
+    [FormerlySerializedAs("inwardPillar")]
+    [SerializeField] private List<GameObject> hexagonInwardPillar = new List<GameObject>();
+    [FormerlySerializedAs("outwardPillar")]
+    [SerializeField] private List<GameObject> hexagonOutwardPillar = new List<GameObject>();
+    [FormerlySerializedAs("discPillar")]
+    [SerializeField] private List<GameObject> hexagonDiscPillar = new List<GameObject>();
+    [FormerlySerializedAs("zigPillar")]
+    [SerializeField] private List<GameObject> hexagonZigPillar = new List<GameObject>();
+    [FormerlySerializedAs("zigzagPillar")]
+    [SerializeField] private List<GameObject> hexagonZigzagPillar = new List<GameObject>();
+
+    [SerializeField] private List<GameObject> octagonBasicPillar = new List<GameObject>();
+    [SerializeField] private List<GameObject> octagonBasicPillarBeveled = new List<GameObject>();
+    [SerializeField] private List<GameObject> octagonInwardPillar = new List<GameObject>();
+    [SerializeField] private List<GameObject> octagonOutwardPillar = new List<GameObject>();
+    [SerializeField] private List<GameObject> octagonDiscPillar = new List<GameObject>();
+    [SerializeField] private List<GameObject> octagonZigPillar = new List<GameObject>();
+    [SerializeField] private List<GameObject> octagonZigzagPillar = new List<GameObject>();
+
     [SerializeField] private Material[] materials;
 
-    [SerializeField] private List<GameObject> basicPillar = new List<GameObject>();
-    [SerializeField] private List<GameObject> basicPillarBeveled = new List<GameObject>();
-    [SerializeField] private List<GameObject> inwardPillar = new List<GameObject>();
-    [SerializeField] private List<GameObject> outwardPillar = new List<GameObject>();
-    [SerializeField] private List<GameObject> discPillar = new List<GameObject>();
-    [SerializeField] private List<GameObject> zigPillar = new List<GameObject>();
-    [SerializeField] private List<GameObject> zigzagPillar = new List<GameObject>();
-
-    private readonly Dictionary<Mesh, List<GameObject>> meshToVariantPool = new Dictionary<Mesh, List<GameObject>>();
     private readonly PieceSpawnState[] spawnBaselines = new PieceSpawnState[MaxStackPieces];
     private readonly Transform[] spawnBaselinePiece = new Transform[MaxStackPieces];
     private readonly bool[] spawnBaselineCaptured = new bool[MaxStackPieces];
@@ -106,8 +153,10 @@ public class PillarRandomizer : MonoBehaviour
     private readonly bool[] stackFlipValues = new bool[MaxStackPieces];
     private readonly int[] stackFlipRandomizationKey = new int[MaxStackPieces];
 
-    private PillarColumnYRotationMode lastColumnRotationMode;
+    private PillarColumnStyle lastColumnStyle;
     private int columnRotationStep = -1;
+
+    // --- Unity Lifecycle ---
 
     private void OnEnable()
     {
@@ -121,99 +170,282 @@ public class PillarRandomizer : MonoBehaviour
     {
         stackPieceCount = Mathf.Clamp(stackPieceCount, 1, MaxStackPieces);
         EnsureSettingsArraySize();
+
+        for (int i = 0; i < MaxStackPieces; i++)
+        {
+            stackPieceSettings[i].category = ClampCategoryForStyle(columnStyle, stackPieceSettings[i].category);
+            stackPieceSettings[i].stretchLevel = Mathf.Clamp(stackPieceSettings[i].stretchLevel, MinStretchLevel, MaxStretchLevel);
+        }
     }
 
+    // --- Public API ---
+
+    // Refreshes stack piece visibility, baselines, and reference visibility after hierarchy or reference changes.
     public void RegisterStackSlotAssignments()
     {
         EnsureSettingsArraySize();
 
-        Transform[] pieces = ResolveStackPiecesForSlots();
+        Transform[] pieces = ResolveStackPieces();
         SetStackPieceActiveStates(pieces);
         CaptureLayoutBaselinesIfNeeded(pieces, stackPieceCount);
         ApplyReferenceChildVisibility();
     }
 
+    // Rebuilds the pillar from current settings without re-randomizing existing random meshes or materials.
     public void ApplyPillar()
     {
+        ApplyPillarInternal(randomize: false);
+    }
+
+    // Re-randomizes meshes (only for pieces set to variant 0), random flips, and materials, then rebuilds the pillar.
+    public void RandomizePillar()
+    {
+        ApplyPillarInternal(randomize: true);
+    }
+
+    // Randomly assigns category, variant, flips, and materials for active pieces while preserving core toggles, style, count, and stretch.
+    public void FullRandomizePillar()
+    {
         EnsureSettingsArraySize();
-        EnsureMeshLookup();
+
+        PillarPieceCategory[] availableCategories = GetAvailableCategories(columnStyle);
+
+        for (int i = 0; i < stackPieceCount; i++)
+        {
+            PillarPieceCategory chosenCategory = availableCategories[Random.Range(0, availableCategories.Length)];
+            int maxVariant = GetVariantSliderMax(columnStyle, chosenCategory);
+
+            stackPieceSettings[i].category = chosenCategory;
+            stackPieceSettings[i].variantIndex = Random.Range(0, maxVariant + 1);
+            stackFlipLocked[i] = false;
+        }
+
+        ApplyPillarInternal(randomize: true);
+    }
+
+    // Returns the prefab pool list for the active column style and given piece category.
+    public List<GameObject> GetPoolForCategory(PillarPieceCategory category)
+    {
+        return GetPoolForCategory(columnStyle, category);
+    }
+
+    // Clamps a category to one supported by the specified column style.
+    public static PillarPieceCategory ClampCategoryForStyle(PillarColumnStyle style, PillarPieceCategory category)
+    {
+        if (style == PillarColumnStyle.Pentagon &&
+            category != PillarPieceCategory.Basic &&
+            category != PillarPieceCategory.Beveled)
+        {
+            return PillarPieceCategory.Basic;
+        }
+
+        return category;
+    }
+
+    // Returns the prefab pool list for the specified column style and piece category.
+    public List<GameObject> GetPoolForCategory(PillarColumnStyle style, PillarPieceCategory category)
+    {
+        category = ClampCategoryForStyle(style, category);
+
+        switch (style)
+        {
+            case PillarColumnStyle.Pentagon:
+                return category == PillarPieceCategory.Beveled
+                    ? pentagonBasicPillarBeveled
+                    : pentagonBasicPillar;
+
+            case PillarColumnStyle.Octagon:
+                switch (category)
+                {
+                    case PillarPieceCategory.Basic: return octagonBasicPillar;
+                    case PillarPieceCategory.Beveled: return octagonBasicPillarBeveled;
+                    case PillarPieceCategory.Inward: return octagonInwardPillar;
+                    case PillarPieceCategory.Outward: return octagonOutwardPillar;
+                    case PillarPieceCategory.Disc: return octagonDiscPillar;
+                    case PillarPieceCategory.Zig: return octagonZigPillar;
+                    default: return octagonZigzagPillar;
+                }
+
+            default:
+                switch (category)
+                {
+                    case PillarPieceCategory.Basic: return hexagonBasicPillar;
+                    case PillarPieceCategory.Beveled: return hexagonBasicPillarBeveled;
+                    case PillarPieceCategory.Inward: return hexagonInwardPillar;
+                    case PillarPieceCategory.Outward: return hexagonOutwardPillar;
+                    case PillarPieceCategory.Disc: return hexagonDiscPillar;
+                    case PillarPieceCategory.Zig: return hexagonZigPillar;
+                    default: return hexagonZigzagPillar;
+                }
+        }
+    }
+
+    // Returns the maximum variant slider value for the active column style and given category.
+    public int GetVariantSliderMax(PillarPieceCategory category)
+    {
+        return GetVariantSliderMax(columnStyle, category);
+    }
+
+    // Returns the maximum variant slider value for the specified column style and category.
+    public int GetVariantSliderMax(PillarColumnStyle style, PillarPieceCategory category)
+    {
+        List<GameObject> pool = GetPoolForCategory(style, category);
+        return pool == null || pool.Count == 0 ? 0 : pool.Count;
+    }
+
+    // Exports current inspector settings into a snapshot for Copy Settings.
+    public PillarRandomizerSettingsSnapshot ExportSettingsSnapshot()
+    {
+        EnsureSettingsArraySize();
+
+        var snapshot = new PillarRandomizerSettingsSnapshot
+        {
+            IsColliderEnabled = isColliderEnabled,
+            IsAxisFlipped = isAxisFlipped,
+            IsSameMaterial = isSameMaterial,
+            ColumnStyle = columnStyle,
+            StackPieceCount = stackPieceCount,
+            Materials = materials,
+
+            PentagonBasicPillar = new List<GameObject>(pentagonBasicPillar),
+            PentagonBasicPillarBeveled = new List<GameObject>(pentagonBasicPillarBeveled),
+
+            HexagonBasicPillar = new List<GameObject>(hexagonBasicPillar),
+            HexagonBasicPillarBeveled = new List<GameObject>(hexagonBasicPillarBeveled),
+            HexagonInwardPillar = new List<GameObject>(hexagonInwardPillar),
+            HexagonOutwardPillar = new List<GameObject>(hexagonOutwardPillar),
+            HexagonDiscPillar = new List<GameObject>(hexagonDiscPillar),
+            HexagonZigPillar = new List<GameObject>(hexagonZigPillar),
+            HexagonZigzagPillar = new List<GameObject>(hexagonZigzagPillar),
+
+            OctagonBasicPillar = new List<GameObject>(octagonBasicPillar),
+            OctagonBasicPillarBeveled = new List<GameObject>(octagonBasicPillarBeveled),
+            OctagonInwardPillar = new List<GameObject>(octagonInwardPillar),
+            OctagonOutwardPillar = new List<GameObject>(octagonOutwardPillar),
+            OctagonDiscPillar = new List<GameObject>(octagonDiscPillar),
+            OctagonZigPillar = new List<GameObject>(octagonZigPillar),
+            OctagonZigzagPillar = new List<GameObject>(octagonZigzagPillar)
+        };
+
+        for (int i = 0; i < MaxStackPieces; i++)
+        {
+            PillarStackPieceSettings piece = stackPieceSettings[i];
+            snapshot.StackPieceSettings[i] = new PillarStackPieceSettings
+            {
+                category = piece.category,
+                variantIndex = piece.variantIndex,
+                stretchLevel = piece.stretchLevel
+            };
+        }
+
+        return snapshot;
+    }
+
+    // Applies a previously exported settings snapshot for Paste Settings.
+    public void ImportSettingsSnapshot(PillarRandomizerSettingsSnapshot snapshot)
+    {
+        if (snapshot == null)
+            return;
+
+        EnsureSettingsArraySize();
+
+        isColliderEnabled = snapshot.IsColliderEnabled;
+        isAxisFlipped = snapshot.IsAxisFlipped;
+        isSameMaterial = snapshot.IsSameMaterial;
+        columnStyle = snapshot.ColumnStyle;
+        stackPieceCount = snapshot.StackPieceCount;
+        materials = snapshot.Materials;
+
+        pentagonBasicPillar = new List<GameObject>(snapshot.PentagonBasicPillar);
+        pentagonBasicPillarBeveled = new List<GameObject>(snapshot.PentagonBasicPillarBeveled);
+
+        hexagonBasicPillar = new List<GameObject>(snapshot.HexagonBasicPillar);
+        hexagonBasicPillarBeveled = new List<GameObject>(snapshot.HexagonBasicPillarBeveled);
+        hexagonInwardPillar = new List<GameObject>(snapshot.HexagonInwardPillar);
+        hexagonOutwardPillar = new List<GameObject>(snapshot.HexagonOutwardPillar);
+        hexagonDiscPillar = new List<GameObject>(snapshot.HexagonDiscPillar);
+        hexagonZigPillar = new List<GameObject>(snapshot.HexagonZigPillar);
+        hexagonZigzagPillar = new List<GameObject>(snapshot.HexagonZigzagPillar);
+
+        octagonBasicPillar = new List<GameObject>(snapshot.OctagonBasicPillar);
+        octagonBasicPillarBeveled = new List<GameObject>(snapshot.OctagonBasicPillarBeveled);
+        octagonInwardPillar = new List<GameObject>(snapshot.OctagonInwardPillar);
+        octagonOutwardPillar = new List<GameObject>(snapshot.OctagonOutwardPillar);
+        octagonDiscPillar = new List<GameObject>(snapshot.OctagonDiscPillar);
+        octagonZigPillar = new List<GameObject>(snapshot.OctagonZigPillar);
+        octagonZigzagPillar = new List<GameObject>(snapshot.OctagonZigzagPillar);
+
+        for (int i = 0; i < MaxStackPieces; i++)
+        {
+            PillarStackPieceSettings from = snapshot.StackPieceSettings[i];
+            if (from == null)
+                continue;
+
+            stackPieceSettings[i].category = from.category;
+            stackPieceSettings[i].variantIndex = from.variantIndex;
+            stackPieceSettings[i].stretchLevel = Mathf.Clamp(from.stretchLevel, MinStretchLevel, MaxStretchLevel);
+        }
+    }
+
+    // Resets stack count, per-piece settings, and cached layout baselines to defaults.
+    public void ResetSettingsToDefault()
+    {
+        EnsureSettingsArraySize();
+        stackPieceCount = DefaultStackPieceCount;
+
+        for (int i = 0; i < MaxStackPieces; i++)
+        {
+            stackPieceSettings[i].category = PillarPieceCategory.Basic;
+            stackPieceSettings[i].variantIndex = 0;
+            stackPieceSettings[i].stretchLevel = 0;
+        }
+
+        ClearLayoutBaselines();
+    }
+
+    // --- Core Rebuild ---
+
+    private void ApplyPillarInternal(bool randomize)
+    {
+        EnsureSettingsArraySize();
 
         if (referenceChild == null && transform.childCount > 0)
             referenceChild = transform.GetChild(0);
 
-        ApplyReferenceChildVisibility();
-
-        Transform[] pieces = ResolveStackPiecesForSlots();
+        Transform[] pieces = ResolveStackPieces();
         SetStackPieceActiveStates(pieces);
 
         int count = stackPieceCount;
-
         CaptureLayoutBaselinesIfNeeded(pieces, count);
 
         var flipStates = new bool[count];
-        Quaternion columnYRotationOffset = PickRandomColumnYRotationOffset();
+        float columnYawDegrees = GetColumnYawDegrees(PickRandomColumnYRotationOffset());
 
         for (int i = 0; i < count; i++)
         {
             Transform piece = pieces[i];
             if (piece == null)
-            {
-                flipStates[i] = false;
                 continue;
-            }
 
             PillarStackPieceSettings settings = stackPieceSettings[i];
-            if (!spawnBaselineCaptured[i])
-            {
-                ApplyMeshFromSettings(piece, settings);
-                flipStates[i] = false;
-                continue;
-            }
+            settings.category = ClampCategoryForStyle(columnStyle, settings.category);
+            bool randomizeThisPiece = randomize && settings.variantIndex == 0;
 
-            ResetPieceToBaseline(piece, spawnBaselines[i]);
-            ApplyMeshFromSettings(piece, settings);
-            ApplyColumnYRotationOffset(piece, spawnBaselines[i], columnYRotationOffset);
-            flipStates[i] = ApplyStackFlip(piece, i, null);
+            if (randomizeThisPiece)
+                stackFlipLocked[i] = false;
+
+            ApplyMeshFromSettings(piece, settings, randomizeThisPiece);
+            flipStates[i] = ApplyStackFlip(piece, i, columnYawDegrees, null);
         }
 
-        ResolveAdjacentDuplicates(pieces, count, flipStates, columnYRotationOffset);
+        if (randomize)
+            ResolveAdjacentDuplicates(pieces, count, flipStates, columnYawDegrees);
 
         ApplyStretchStackLayout(pieces, count);
         ApplyStackPositionsFromReference(pieces, count, flipStates);
-
-        Material sharedMaterial = isSameMaterial ? PickRandomMaterial() : null;
-
-        for (int i = 0; i < count; i++)
-        {
-            Transform piece = pieces[i];
-            if (piece == null || !piece.gameObject.activeSelf)
-                continue;
-
-            if (!isColliderEnabled)
-                StripMeshCollider(piece);
-            else
-                SyncMeshCollider(piece);
-
-            MeshRenderer renderer = GetPieceMeshRenderer(piece);
-            if (renderer == null)
-                continue;
-
-            renderer.enabled = true;
-
-            if (isSameMaterial)
-            {
-                if (sharedMaterial != null)
-                    renderer.sharedMaterial = sharedMaterial;
-            }
-            else
-            {
-                Material chosen = PickRandomMaterial();
-                if (chosen != null)
-                    renderer.sharedMaterial = chosen;
-            }
-        }
-
+        ApplyPieceCollidersAndMaterials(pieces, count, randomize);
         ApplyReferenceChildVisibility();
+        RecordEditorModifications(pieces);
 
 #if UNITY_EDITOR
         if (!Application.isPlaying)
@@ -221,16 +453,20 @@ public class PillarRandomizer : MonoBehaviour
 #endif
     }
 
-    private Transform[] ResolveStackPiecesForSlots()
+    // --- Slots & Visibility ---
+
+    private Transform[] ResolveStackPieces()
     {
         var resolved = new Transform[MaxStackPieces];
-        var seen = new HashSet<Transform>();
+        int slot = 0;
 
-        for (int i = 0; i < MaxStackPieces; i++)
+        for (int c = 0; c < transform.childCount && slot < MaxStackPieces; c++)
         {
-            Transform assigned = stackPieceSlots[i];
-            if (assigned != null && assigned != referenceChild && seen.Add(assigned))
-                resolved[i] = assigned;
+            Transform child = transform.GetChild(c);
+            if (child == null || child == referenceChild)
+                continue;
+
+            resolved[slot++] = child;
         }
 
         return resolved;
@@ -238,25 +474,15 @@ public class PillarRandomizer : MonoBehaviour
 
     private void SetStackPieceActiveStates(Transform[] pieces)
     {
-        int visibleCount = stackPieceCount;
-        var shouldBeActive = new HashSet<Transform>();
-
-        for (int i = 0; i < visibleCount && i < MaxStackPieces; i++)
+        for (int i = 0; i < pieces.Length; i++)
         {
             Transform piece = pieces[i];
-            if (piece != null && piece != referenceChild)
-                shouldBeActive.Add(piece);
-        }
-
-        for (int c = 0; c < transform.childCount; c++)
-        {
-            Transform child = transform.GetChild(c);
-            if (child == null || child == referenceChild)
+            if (piece == null)
                 continue;
 
-            bool active = shouldBeActive.Contains(child);
-            if (child.gameObject.activeSelf != active)
-                child.gameObject.SetActive(active);
+            bool active = i < stackPieceCount;
+            if (piece.gameObject.activeSelf != active)
+                piece.gameObject.SetActive(active);
         }
     }
 
@@ -273,6 +499,15 @@ public class PillarRandomizer : MonoBehaviour
 
         referenceChild.gameObject.SetActive(true);
 
+        Vector3 refRight = referenceChild.localRotation * Vector3.right;
+        float baseYaw = Mathf.Atan2(-refRight.z, refRight.x) * Mathf.Rad2Deg;
+        Quaternion uprightRotation = Quaternion.Euler(0f, baseYaw, 0f) * MeshUprightRotation;
+        if (Quaternion.Angle(referenceChild.localRotation, uprightRotation) > RotationEpsilonDegrees)
+        {
+            referenceChild.localRotation = uprightRotation;
+            RecordEditorObjectModification(referenceChild);
+        }
+
         foreach (Renderer r in referenceChild.GetComponentsInChildren<Renderer>(true))
             r.enabled = true;
 
@@ -280,117 +515,96 @@ public class PillarRandomizer : MonoBehaviour
             c.enabled = true;
     }
 
-    public List<GameObject> GetPoolForCategory(PillarPieceCategory category)
+    private PillarPieceCategory[] GetAvailableCategories(PillarColumnStyle style)
     {
-        switch (category)
+        PillarPieceCategory[] candidates = style == PillarColumnStyle.Pentagon
+            ? PentagonCategories
+            : FullCategories;
+
+        var populated = new List<PillarPieceCategory>(candidates.Length);
+        for (int i = 0; i < candidates.Length; i++)
         {
-            case PillarPieceCategory.Basic: return basicPillar;
-            case PillarPieceCategory.Beveled: return basicPillarBeveled;
-            case PillarPieceCategory.Inward: return inwardPillar;
-            case PillarPieceCategory.Outward: return outwardPillar;
-            case PillarPieceCategory.Disc: return discPillar;
-            case PillarPieceCategory.Zig: return zigPillar;
-            default: return zigzagPillar;
-        }
-    }
-
-    public int GetVariantSliderMax(PillarPieceCategory category)
-    {
-        List<GameObject> pool = GetPoolForCategory(category);
-        return pool == null || pool.Count == 0 ? 0 : pool.Count;
-    }
-
-    public PillarRandomizerSettingsSnapshot ExportSettingsSnapshot()
-    {
-        EnsureSettingsArraySize();
-
-        var snapshot = new PillarRandomizerSettingsSnapshot
-        {
-            IsColliderEnabled = isColliderEnabled,
-            IsXAxisFlip = isXAxisFlip,
-            IsSameMaterial = isSameMaterial,
-            ColumnYRotationMode = columnYRotationMode,
-            StackPieceCount = stackPieceCount,
-            Materials = materials,
-            BasicPillar = new List<GameObject>(basicPillar),
-            BasicPillarBeveled = new List<GameObject>(basicPillarBeveled),
-            InwardPillar = new List<GameObject>(inwardPillar),
-            OutwardPillar = new List<GameObject>(outwardPillar),
-            DiscPillar = new List<GameObject>(discPillar),
-            ZigPillar = new List<GameObject>(zigPillar),
-            ZigzagPillar = new List<GameObject>(zigzagPillar)
-        };
-
-        for (int i = 0; i < MaxStackPieces; i++)
-        {
-            PillarStackPieceSettings piece = stackPieceSettings[i];
-            snapshot.StackPieceSettings[i] = new PillarStackPieceSettings
-            {
-                category = piece.category,
-                variantIndex = piece.variantIndex,
-                isStretched = piece.isStretched
-            };
+            List<GameObject> pool = GetPoolForCategory(style, candidates[i]);
+            if (pool != null && pool.Count > 0)
+                populated.Add(candidates[i]);
         }
 
-        return snapshot;
+        return populated.Count > 0 ? populated.ToArray() : candidates;
     }
 
-    public void ImportSettingsSnapshot(PillarRandomizerSettingsSnapshot snapshot)
+    private void RecordEditorModifications(Transform[] pieces)
     {
-        if (snapshot == null)
+#if UNITY_EDITOR
+        if (Application.isPlaying)
             return;
 
-        EnsureSettingsArraySize();
+        RecordEditorObjectModification(this);
 
-        isColliderEnabled = snapshot.IsColliderEnabled;
-        isXAxisFlip = snapshot.IsXAxisFlip;
-        isSameMaterial = snapshot.IsSameMaterial;
-        columnYRotationMode = snapshot.ColumnYRotationMode;
-        stackPieceCount = snapshot.StackPieceCount;
+        if (pieces == null)
+            return;
 
-        materials = snapshot.Materials;
-        basicPillar = new List<GameObject>(snapshot.BasicPillar);
-        basicPillarBeveled = new List<GameObject>(snapshot.BasicPillarBeveled);
-        inwardPillar = new List<GameObject>(snapshot.InwardPillar);
-        outwardPillar = new List<GameObject>(snapshot.OutwardPillar);
-        discPillar = new List<GameObject>(snapshot.DiscPillar);
-        zigPillar = new List<GameObject>(snapshot.ZigPillar);
-        zigzagPillar = new List<GameObject>(snapshot.ZigzagPillar);
-
-        for (int i = 0; i < MaxStackPieces; i++)
+        for (int i = 0; i < pieces.Length; i++)
         {
-            PillarStackPieceSettings from = snapshot.StackPieceSettings[i];
-            if (from == null)
+            Transform piece = pieces[i];
+            if (piece == null)
                 continue;
 
-            stackPieceSettings[i].category = from.category;
-            stackPieceSettings[i].variantIndex = from.variantIndex;
-            stackPieceSettings[i].isStretched = from.isStretched;
+            RecordEditorObjectModification(piece.gameObject);
+            RecordEditorObjectModification(piece);
+
+            MeshFilter filter = GetPieceMeshFilter(piece);
+            if (filter != null)
+                RecordEditorObjectModification(filter);
+
+            MeshRenderer renderer = GetPieceMeshRenderer(piece);
+            if (renderer != null)
+                RecordEditorObjectModification(renderer);
+
+            MeshCollider col = piece.GetComponent<MeshCollider>();
+            if (col != null)
+                RecordEditorObjectModification(col);
         }
+#endif
     }
 
-    public void CopySettingsFrom(PillarRandomizer source)
+    private static void RecordEditorObjectModification(Object obj)
     {
-        if (source == null || source == this)
+#if UNITY_EDITOR
+        if (Application.isPlaying || obj == null)
             return;
 
-        ImportSettingsSnapshot(source.ExportSettingsSnapshot());
+        UnityEditor.EditorUtility.SetDirty(obj);
+        UnityEditor.PrefabUtility.RecordPrefabInstancePropertyModifications(obj);
+#endif
     }
 
-    public void ResetSettingsToDefault()
+    private void EnsureSettingsArraySize()
     {
-        EnsureSettingsArraySize();
-        stackPieceCount = DefaultStackPieceCount;
-
+        stackPieceSettings = ResizeArray(stackPieceSettings, MaxStackPieces);
         for (int i = 0; i < MaxStackPieces; i++)
         {
-            stackPieceSettings[i].category = PillarPieceCategory.Basic;
-            stackPieceSettings[i].variantIndex = 0;
-            stackPieceSettings[i].isStretched = false;
+            if (stackPieceSettings[i] == null)
+                stackPieceSettings[i] = new PillarStackPieceSettings();
+        }
+    }
+
+    private static T[] ResizeArray<T>(T[] source, int targetLength)
+    {
+        if (source != null && source.Length == targetLength)
+            return source;
+
+        var resized = new T[targetLength];
+        if (source != null)
+        {
+            int copyCount = Mathf.Min(source.Length, targetLength);
+            for (int i = 0; i < copyCount; i++)
+                resized[i] = source[i];
         }
 
-        ClearLayoutBaselines();
+        return resized;
     }
+
+    // --- Baselines, Stretching & Stacking ---
 
     private void ClearLayoutBaselines()
     {
@@ -407,51 +621,6 @@ public class PillarRandomizer : MonoBehaviour
         columnRotationStep = -1;
     }
 
-    private void EnsureSettingsArraySize()
-    {
-        if (stackPieceSettings == null || stackPieceSettings.Length != MaxStackPieces)
-        {
-            var resized = new PillarStackPieceSettings[MaxStackPieces];
-            if (stackPieceSettings != null)
-            {
-                for (int i = 0; i < Mathf.Min(stackPieceSettings.Length, MaxStackPieces); i++)
-                    resized[i] = stackPieceSettings[i];
-            }
-
-            for (int i = 0; i < MaxStackPieces; i++)
-            {
-                if (resized[i] == null)
-                    resized[i] = new PillarStackPieceSettings();
-            }
-
-            stackPieceSettings = resized;
-        }
-
-        if (stackPieceSlots == null || stackPieceSlots.Length != MaxStackPieces)
-        {
-            var resizedSlots = new Transform[MaxStackPieces];
-            if (stackPieceSlots != null)
-            {
-                for (int i = 0; i < Mathf.Min(stackPieceSlots.Length, MaxStackPieces); i++)
-                    resizedSlots[i] = stackPieceSlots[i];
-            }
-
-            stackPieceSlots = resizedSlots;
-        }
-
-        if (appliedStretchStates == null || appliedStretchStates.Length != MaxStackPieces)
-        {
-            var resizedStretch = new bool[MaxStackPieces];
-            if (appliedStretchStates != null)
-            {
-                for (int i = 0; i < Mathf.Min(appliedStretchStates.Length, MaxStackPieces); i++)
-                    resizedStretch[i] = appliedStretchStates[i];
-            }
-
-            appliedStretchStates = resizedStretch;
-        }
-    }
-
     private void CaptureLayoutBaselinesIfNeeded(Transform[] pieces, int count)
     {
         for (int i = 0; i < count; i++)
@@ -464,21 +633,13 @@ public class PillarRandomizer : MonoBehaviour
             {
                 spawnBaselineCaptured[i] = false;
                 stackFlipLocked[i] = false;
-                appliedStretchStates[i] = false;
             }
 
             if (spawnBaselineCaptured[i])
                 continue;
 
-            Quaternion baseRotation = piece.localRotation;
-            if (IsPieceXFlipped(piece))
-                baseRotation *= Quaternion.Euler(FlipAngleDegrees, 0f, 0f);
-
             spawnBaselines[i] = new PieceSpawnState
             {
-                LocalPosition = piece.localPosition,
-                LocalRotation = baseRotation,
-                LocalScale = piece.localScale,
                 SpawnMesh = GetPieceMesh(piece)
             };
             spawnBaselinePiece[i] = piece;
@@ -486,14 +647,21 @@ public class PillarRandomizer : MonoBehaviour
         }
     }
 
+    private static void ResetPieceMeshToBaseline(Transform piece, PieceSpawnState baseline)
+    {
+        MeshFilter filter = GetPieceMeshFilter(piece);
+        if (filter != null && baseline.SpawnMesh != null)
+            filter.sharedMesh = baseline.SpawnMesh;
+    }
+
     private void ApplyPlayModeColumnLayout()
     {
-        Transform[] pieces = ResolveStackPiecesForSlots();
+        Transform[] pieces = ResolveStackPieces();
         int count = stackPieceCount;
         var flipStates = new bool[count];
 
         for (int i = 0; i < count; i++)
-            flipStates[i] = pieces[i] != null && IsPieceXFlipped(pieces[i]);
+            flipStates[i] = pieces[i] != null && IsPieceFlipped(pieces[i]);
 
         ApplyStackPositionsFromReference(pieces, count, flipStates);
     }
@@ -525,60 +693,58 @@ public class PillarRandomizer : MonoBehaviour
         }
     }
 
-    private static bool IsPieceXFlipped(Transform piece)
-    {
-        return (piece.localRotation * Vector3.up).y < 0f;
-    }
-
-    private float GetReferenceScaleY()
-    {
-        if (referenceChild != null && Mathf.Abs(referenceChild.localScale.y) > MinValidScaleY)
-            return Mathf.Abs(referenceChild.localScale.y);
-
-        return PillarPieceDefaultLocalScale.y;
-    }
-
-    private float GetPieceHeightMeters(Transform piece)
-    {
-        float referenceScaleY = GetReferenceScaleY();
-        float pieceScaleY = Mathf.Abs(piece.localScale.y);
-        if (pieceScaleY <= MinValidScaleY)
-            return PieceStackSpacingMeters;
-
-        return PieceStackSpacingMeters * (pieceScaleY / referenceScaleY);
-    }
-
     private void ApplyStretchStackLayout(Transform[] pieces, int count)
     {
+        float referenceScale = GetReferenceHeightScale();
+
         for (int i = 0; i < count; i++)
         {
             Transform piece = pieces[i];
             if (piece == null)
                 continue;
 
-            bool wantStretched = stackPieceSettings[i].isStretched;
-            if (appliedStretchStates[i] == wantStretched)
-                continue;
-
             Vector3 scale = piece.localScale;
-            scale.y = wantStretched
-                ? scale.y * StretchedHeightMultiplier
-                : scale.y / StretchedHeightMultiplier;
+            scale.y = referenceScale;
+            scale.z = referenceScale * GetStretchMultiplier(stackPieceSettings[i].stretchLevel);
             piece.localScale = scale;
-            appliedStretchStates[i] = wantStretched;
         }
     }
 
-    private static void ResetPieceToBaseline(Transform piece, PieceSpawnState baseline)
+    private static float GetStretchMultiplier(int stretchLevel)
     {
-        piece.localRotation = baseline.LocalRotation;
+        int clamped = Mathf.Clamp(stretchLevel, MinStretchLevel, MaxStretchLevel);
+        if (clamped < 0)
+            return HalfScaleMultiplier;
 
-        MeshFilter filter = GetPieceMeshFilter(piece);
-        if (filter != null && baseline.SpawnMesh != null)
-            filter.sharedMesh = baseline.SpawnMesh;
+        return clamped + 1f;
     }
 
-    private void ApplyMeshFromSettings(Transform piece, PillarStackPieceSettings settings)
+    private static bool IsPieceFlipped(Transform piece)
+    {
+        return (piece.localRotation * Vector3.forward).y < 0f;
+    }
+
+    private float GetReferenceHeightScale()
+    {
+        if (referenceChild != null && Mathf.Abs(referenceChild.localScale.z) > MinValidScale)
+            return Mathf.Abs(referenceChild.localScale.z);
+
+        return PillarPieceDefaultLocalScale.z;
+    }
+
+    private float GetPieceHeightMeters(Transform piece)
+    {
+        float referenceScale = GetReferenceHeightScale();
+        float pieceScaleZ = Mathf.Abs(piece.localScale.z);
+        if (pieceScaleZ <= MinValidScale)
+            return PieceStackSpacingMeters;
+
+        return PieceStackSpacingMeters * (pieceScaleZ / referenceScale);
+    }
+
+    // --- Meshes, Rotation, Flip & Duplicate Resolution ---
+
+    private void ApplyMeshFromSettings(Transform piece, PillarStackPieceSettings settings, bool randomize)
     {
         List<GameObject> pool = GetPoolForCategory(settings.category);
         if (pool == null || pool.Count == 0)
@@ -589,32 +755,58 @@ public class PillarRandomizer : MonoBehaviour
             return;
 
         int index = Mathf.Clamp(settings.variantIndex, 0, pool.Count);
-        Mesh mesh;
         if (index == 0)
-            mesh = GetMeshFromPrefab(PickVariantPrefab(pool, null));
-        else
-            mesh = GetMeshFromPrefab(pool[index - 1]);
+        {
+            if (!randomize && PoolContainsMesh(pool, filter.sharedMesh))
+                return;
 
-        if (mesh != null)
-            filter.sharedMesh = mesh;
+            Mesh randomMesh = GetMeshFromPrefab(PickVariantPrefab(pool));
+            if (randomMesh != null)
+                filter.sharedMesh = randomMesh;
+
+            return;
+        }
+
+        Mesh chosenMesh = GetMeshFromPrefab(pool[index - 1]);
+        if (chosenMesh != null)
+            filter.sharedMesh = chosenMesh;
+    }
+
+    private static bool PoolContainsMesh(List<GameObject> pool, Mesh mesh)
+    {
+        if (mesh == null || pool == null)
+            return false;
+
+        for (int i = 0; i < pool.Count; i++)
+        {
+            if (GetMeshFromPrefab(pool[i]) == mesh)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static GameObject PickVariantPrefab(List<GameObject> pool)
+    {
+        return pool[Random.Range(0, pool.Count)];
     }
 
     private static int GetStackPieceRandomizationKey(PillarStackPieceSettings settings)
     {
-        return ((int)settings.category * 397) ^ settings.variantIndex;
+        return ((int)settings.category * CategoryHashMultiplier) ^ settings.variantIndex;
     }
 
-    private bool ApplyStackFlip(Transform piece, int stackIndex, bool? oppositeToLowerFlip)
+    private bool ApplyStackFlip(Transform piece, int stackIndex, float columnYawDegrees, bool? oppositeToLowerFlip)
     {
-        bool flipX;
-        if (!isXAxisFlip)
+        bool flip;
+        if (!isAxisFlipped)
         {
-            flipX = false;
+            flip = false;
         }
         else if (oppositeToLowerFlip.HasValue)
         {
-            flipX = !oppositeToLowerFlip.Value;
-            stackFlipValues[stackIndex] = flipX;
+            flip = !oppositeToLowerFlip.Value;
+            stackFlipValues[stackIndex] = flip;
             stackFlipLocked[stackIndex] = true;
             stackFlipRandomizationKey[stackIndex] = GetStackPieceRandomizationKey(stackPieceSettings[stackIndex]);
         }
@@ -622,143 +814,91 @@ public class PillarRandomizer : MonoBehaviour
         {
             int key = GetStackPieceRandomizationKey(stackPieceSettings[stackIndex]);
             if (stackFlipLocked[stackIndex] && stackFlipRandomizationKey[stackIndex] == key)
-                flipX = stackFlipValues[stackIndex];
+            {
+                flip = stackFlipValues[stackIndex];
+            }
             else
             {
-                flipX = Random.value < 0.5f;
-                stackFlipValues[stackIndex] = flipX;
+                flip = Random.value < FlipRandomChance;
+                stackFlipValues[stackIndex] = flip;
                 stackFlipLocked[stackIndex] = true;
                 stackFlipRandomizationKey[stackIndex] = key;
             }
         }
 
-        ApplyPieceYawAndXFlip(piece, piece.localRotation.eulerAngles.y, flipX);
-
-        return flipX;
+        ApplyPieceOrientation(piece, columnYawDegrees, flip);
+        return flip;
     }
 
-    private static void ApplyPieceYawAndXFlip(Transform piece, float yawDegrees, bool flipX)
+    private static void ApplyPieceOrientation(Transform piece, float yawDegrees, bool flip)
     {
-        float pitchX = flipX ? FlipAngleDegrees : 0f;
-        piece.localRotation = Quaternion.Euler(pitchX, yawDegrees, 0f);
+        float flipRoll = flip ? FlipAngleDegrees : 0f;
+        piece.localRotation = Quaternion.Euler(0f, yawDegrees, flipRoll) * MeshUprightRotation;
     }
 
-    private static float GetCombinedColumnYawDegrees(PieceSpawnState baseline, Quaternion columnOffset)
+    private float GetColumnYawDegrees(Quaternion columnOffset)
     {
-        return baseline.LocalRotation.eulerAngles.y + columnOffset.eulerAngles.y;
+        float baseYaw = 0f;
+        if (referenceChild != null)
+        {
+            Vector3 refRight = referenceChild.localRotation * Vector3.right;
+            baseYaw = Mathf.Atan2(-refRight.z, refRight.x) * Mathf.Rad2Deg;
+        }
+
+        return baseYaw + columnOffset.eulerAngles.y;
     }
 
     private Quaternion PickRandomColumnYRotationOffset()
     {
-        int sides = (int)columnYRotationMode;
-        if (columnRotationStep < 0 || lastColumnRotationMode != columnYRotationMode)
+        int sides = (int)columnStyle;
+        if (columnRotationStep < 0 || lastColumnStyle != columnStyle)
         {
             columnRotationStep = Random.Range(0, sides);
-            lastColumnRotationMode = columnYRotationMode;
+            lastColumnStyle = columnStyle;
         }
 
-        return Quaternion.Euler(0f, columnRotationStep * (360f / sides), 0f);
-    }
-
-    private static void ApplyColumnYRotationOffset(
-        Transform piece,
-        PieceSpawnState baseline,
-        Quaternion columnOffset)
-    {
-        ApplyPieceYawAndXFlip(piece, GetCombinedColumnYawDegrees(baseline, columnOffset), flipX: false);
+        return Quaternion.Euler(0f, columnRotationStep * (FullRotationDegrees / sides), 0f);
     }
 
     private void ResolveAdjacentDuplicates(
         Transform[] pieces,
         int count,
         bool[] flipStates,
-        Quaternion columnYRotationOffset)
+        float columnYawDegrees)
     {
-        var list = new List<Transform>(count);
-        var flipList = new List<bool>(count);
-        for (int i = 0; i < count; i++)
-        {
-            list.Add(pieces[i]);
-            flipList.Add(flipStates[i]);
-        }
-
         for (int attempt = 0; attempt < MaxAdjacentDuplicateResolveAttempts; attempt++)
         {
-            int duplicateIndex = FindAdjacentDuplicateIndex(list, flipList);
+            int duplicateIndex = FindAdjacentDuplicateIndex(pieces, count, flipStates);
             if (duplicateIndex < 0)
                 return;
 
-            Transform upper = list[duplicateIndex];
+            Transform upper = pieces[duplicateIndex];
             PillarStackPieceSettings settings = stackPieceSettings[duplicateIndex];
             PieceSpawnState baseline = spawnBaselines[duplicateIndex];
-            Mesh lowerMesh = GetPieceMesh(list[duplicateIndex - 1]);
+            Mesh lowerMesh = GetPieceMesh(pieces[duplicateIndex - 1]);
             List<GameObject> pool = GetPoolForCategory(settings.category);
             if (pool == null || pool.Count == 0)
                 return;
 
-            ResetPieceToBaseline(upper, baseline);
-            ApplyMeshFromSettings(upper, settings);
-            ApplyColumnYRotationOffset(upper, baseline, columnYRotationOffset);
+            ResetPieceMeshToBaseline(upper, baseline);
+            ApplyMeshFromSettings(upper, settings, randomize: settings.variantIndex == 0);
 
-            bool flipped = ApplyStackFlip(upper, duplicateIndex, flipList[duplicateIndex - 1]);
-            flipList[duplicateIndex] = flipped;
+            bool flipped = ApplyStackFlip(upper, duplicateIndex, columnYawDegrees, flipStates[duplicateIndex - 1]);
             flipStates[duplicateIndex] = flipped;
 
-            if (GetPieceMesh(upper) == lowerMesh && flipList[duplicateIndex - 1] == flipList[duplicateIndex] && isXAxisFlip)
+            if (GetPieceMesh(upper) == lowerMesh && flipStates[duplicateIndex - 1] == flipStates[duplicateIndex] && isAxisFlipped)
             {
-                flipList[duplicateIndex] = !flipList[duplicateIndex];
-                flipStates[duplicateIndex] = flipList[duplicateIndex];
-                stackFlipValues[duplicateIndex] = flipList[duplicateIndex];
+                flipStates[duplicateIndex] = !flipStates[duplicateIndex];
+                stackFlipValues[duplicateIndex] = flipStates[duplicateIndex];
                 stackFlipLocked[duplicateIndex] = true;
-                ApplyPieceYawAndXFlip(upper, GetCombinedColumnYawDegrees(baseline, columnYRotationOffset), flipList[duplicateIndex]);
+                ApplyPieceOrientation(upper, columnYawDegrees, flipStates[duplicateIndex]);
             }
         }
     }
 
-    private void EnsureMeshLookup()
+    private static int FindAdjacentDuplicateIndex(Transform[] pieces, int count, bool[] flipStates)
     {
-        meshToVariantPool.Clear();
-        RegisterVariantPool(basicPillar);
-        RegisterVariantPool(basicPillarBeveled);
-        RegisterVariantPool(inwardPillar);
-        RegisterVariantPool(outwardPillar);
-        RegisterVariantPool(discPillar);
-        RegisterVariantPool(zigPillar);
-        RegisterVariantPool(zigzagPillar);
-    }
-
-    private void RegisterVariantPool(List<GameObject> variants)
-    {
-        if (variants == null)
-            return;
-
-        for (int i = 0; i < variants.Count; i++)
-        {
-            Mesh mesh = GetMeshFromPrefab(variants[i]);
-            if (mesh != null && !meshToVariantPool.ContainsKey(mesh))
-                meshToVariantPool.Add(mesh, variants);
-        }
-    }
-
-    private static GameObject PickVariantPrefab(List<GameObject> pool, Mesh avoidMesh)
-    {
-        if (avoidMesh == null || pool.Count == 1)
-            return pool[Random.Range(0, pool.Count)];
-
-        for (int attempt = 0; attempt < 8; attempt++)
-        {
-            GameObject candidate = pool[Random.Range(0, pool.Count)];
-            Mesh mesh = GetMeshFromPrefab(candidate);
-            if (mesh != null && mesh != avoidMesh)
-                return candidate;
-        }
-
-        return pool[Random.Range(0, pool.Count)];
-    }
-
-    private static int FindAdjacentDuplicateIndex(IList<Transform> pieces, List<bool> flipStates)
-    {
-        for (int i = 1; i < pieces.Count; i++)
+        for (int i = 1; i < count; i++)
         {
             if (pieces[i - 1] == null || pieces[i] == null)
                 continue;
@@ -772,48 +912,49 @@ public class PillarRandomizer : MonoBehaviour
         return -1;
     }
 
-    private static MeshFilter GetPieceMeshFilter(Transform piece)
-    {
-        if (piece == null)
-            return null;
+    // --- Colliders, Materials & Mesh Helpers ---
 
-        MeshFilter filter = piece.GetComponent<MeshFilter>();
-        return filter != null ? filter : piece.GetComponentInChildren<MeshFilter>();
+    private void ApplyPieceCollidersAndMaterials(Transform[] pieces, int count, bool randomizeMaterials)
+    {
+        Material sharedMaterial = randomizeMaterials && isSameMaterial ? PickRandomMaterial() : null;
+
+        for (int i = 0; i < count; i++)
+        {
+            Transform piece = pieces[i];
+            if (piece == null || !piece.gameObject.activeSelf)
+                continue;
+
+            UpdatePieceCollider(piece);
+
+            MeshRenderer renderer = GetPieceMeshRenderer(piece);
+            if (renderer == null)
+                continue;
+
+            renderer.enabled = true;
+
+            if (!randomizeMaterials)
+                continue;
+
+            Material chosen = isSameMaterial ? sharedMaterial : PickRandomMaterial();
+            if (chosen != null)
+                renderer.sharedMaterial = chosen;
+        }
     }
 
-    private static MeshRenderer GetPieceMeshRenderer(Transform piece)
-    {
-        if (piece == null)
-            return null;
-
-        MeshRenderer renderer = piece.GetComponent<MeshRenderer>();
-        return renderer != null ? renderer : piece.GetComponentInChildren<MeshRenderer>();
-    }
-
-    private static Mesh GetPieceMesh(Transform piece)
-    {
-        MeshFilter filter = GetPieceMeshFilter(piece);
-        return filter != null ? filter.sharedMesh : null;
-    }
-
-    private void StripMeshCollider(Transform piece)
+    private void UpdatePieceCollider(Transform piece)
     {
         MeshCollider col = piece.GetComponent<MeshCollider>();
         if (col == null)
             return;
 
-        if (Application.isPlaying)
-            Destroy(col);
-        else
-            DestroyImmediate(col);
-    }
+        col.enabled = isColliderEnabled;
 
-    private static void SyncMeshCollider(Transform piece)
-    {
-        MeshCollider col = piece.GetComponent<MeshCollider>();
-        Mesh mesh = GetPieceMesh(piece);
-        if (col != null && mesh != null)
-            col.sharedMesh = mesh;
+        if (isColliderEnabled)
+        {
+            Mesh mesh = GetPieceMesh(piece);
+            if (mesh != null)
+                col.sharedMesh = mesh;
+        }
     }
 
     private Material PickRandomMaterial()
@@ -844,6 +985,30 @@ public class PillarRandomizer : MonoBehaviour
         return null;
     }
 
+    private static MeshFilter GetPieceMeshFilter(Transform piece)
+    {
+        if (piece == null)
+            return null;
+
+        MeshFilter filter = piece.GetComponent<MeshFilter>();
+        return filter != null ? filter : piece.GetComponentInChildren<MeshFilter>();
+    }
+
+    private static MeshRenderer GetPieceMeshRenderer(Transform piece)
+    {
+        if (piece == null)
+            return null;
+
+        MeshRenderer renderer = piece.GetComponent<MeshRenderer>();
+        return renderer != null ? renderer : piece.GetComponentInChildren<MeshRenderer>();
+    }
+
+    private static Mesh GetPieceMesh(Transform piece)
+    {
+        MeshFilter filter = GetPieceMeshFilter(piece);
+        return filter != null ? filter.sharedMesh : null;
+    }
+
     private static Mesh GetMeshFromPrefab(GameObject prefab)
     {
         if (prefab == null)
@@ -856,5 +1021,4 @@ public class PillarRandomizer : MonoBehaviour
         filter = prefab.GetComponentInChildren<MeshFilter>();
         return filter != null ? filter.sharedMesh : null;
     }
-
 }
