@@ -443,6 +443,7 @@ public partial class CharacterMovement : MonoBehaviour
             if (body.gameObject == gameObject)
                 continue;
 
+            body.isKinematic = true;
             ragdollBodies.Add(body);
 
             Collider bodyCollider = body.GetComponent<Collider>();
@@ -456,7 +457,9 @@ public partial class CharacterMovement : MonoBehaviour
         ragdollRigidbodies = ragdollBodies.ToArray();
         ragdollColliders = ragdollBodyColliders.ToArray();
 
-        Transform pelvis = transform.Find("Armature/Root_M");
+        Transform pelvis = animator != null ? animator.GetBoneTransform(HumanBodyBones.Hips) : null;
+        if (pelvis == null)
+            pelvis = transform.Find("Armature/Root_M");
         if (pelvis != null)
             pelvisRigidbody = pelvis.GetComponent<Rigidbody>();
     }
@@ -468,7 +471,7 @@ public partial class CharacterMovement : MonoBehaviour
 
         foreach (Rigidbody body in ragdollRigidbodies)
         {
-            if (body.name == "Root_M")
+            if (body.name == "Hips" || body.name == "Root_M")
                 return body;
         }
 
