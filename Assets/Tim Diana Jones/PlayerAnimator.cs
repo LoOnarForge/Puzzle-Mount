@@ -7,6 +7,7 @@ public class PlayerAnimator : MonoBehaviour
     [SerializeField] private string speedParameter = "Speed";
     [SerializeField] private string groundedParameter = "IsGrounded";
     [SerializeField] private string fallingParameter = "IsFalling";
+    [SerializeField] private string fatalFallingParameter = "IsFatalFalling";
     [SerializeField] private string jumpingParameter = "IsJumping";
     
     [Header("Animation Settings")]
@@ -58,6 +59,9 @@ public class PlayerAnimator : MonoBehaviour
         
         if (!HasParameter(fallingParameter))
             Debug.LogWarning($"Animation parameter '{fallingParameter}' not found in Animator Controller!");
+
+        if (!HasParameter(fatalFallingParameter))
+            Debug.LogWarning($"Animation parameter '{fatalFallingParameter}' not found in Animator Controller!");
             
         if (!HasParameter(jumpingParameter))
             Debug.LogWarning($"Animation parameter '{jumpingParameter}' not found in Animator Controller!");
@@ -89,10 +93,11 @@ public class PlayerAnimator : MonoBehaviour
         }
     }
     
-    public void UpdateMovementAnimation(float targetSpeed, bool isGrounded, float verticalVelocity = 0f)
+    // Updates speed, grounded, falling, and fatal-fall animator parameters.
+    public void UpdateMovementAnimation(float targetSpeed, bool isGrounded, float verticalVelocity = 0f, bool isFatalFalling = false)
     {
         UpdateSpeedAnimation(targetSpeed);
-        UpdateGroundedAnimation(isGrounded, verticalVelocity);
+        UpdateGroundedAnimation(isGrounded, verticalVelocity, isFatalFalling);
     }
 
     public void SetLookTarget(Vector3? position)
@@ -136,11 +141,16 @@ public class PlayerAnimator : MonoBehaviour
         }
     }
     
-    private void UpdateGroundedAnimation(bool isGrounded, float verticalVelocity = 0f)
+    private void UpdateGroundedAnimation(bool isGrounded, float verticalVelocity = 0f, bool isFatalFalling = false)
     {
         if (HasParameter(groundedParameter))
         {
             animator.SetBool(groundedParameter, isGrounded);
+        }
+
+        if (HasParameter(fatalFallingParameter))
+        {
+            animator.SetBool(fatalFallingParameter, !isGrounded && isFatalFalling);
         }
         
         HandleFallingAnimation(isGrounded, verticalVelocity);

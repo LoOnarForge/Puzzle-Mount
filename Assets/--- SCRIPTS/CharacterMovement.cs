@@ -428,7 +428,7 @@ public partial class CharacterMovement : MonoBehaviour
             else if (isJumping || (!isGrounded && velocity.y > 0f))
                 animSpeed = 0.5f;
 
-            playerAnimator.UpdateMovementAnimation(animSpeed, isGrounded, velocity.y);
+            playerAnimator.UpdateMovementAnimation(animSpeed, isGrounded, velocity.y, airborneDeathPending);
         }
     }
 
