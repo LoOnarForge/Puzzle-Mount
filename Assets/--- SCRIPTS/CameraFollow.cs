@@ -1571,13 +1571,10 @@ public class CameraFollow : MonoBehaviour
 
     private static bool RendererIsOnOcclusionLayer(GameObject go, int layerMask)
     {
-        for (Transform node = go.transform; node != null; node = node.parent)
-        {
-            if ((layerMask & (1 << node.gameObject.layer)) != 0)
-                return true;
-        }
+        if (go == null)
+            return false;
 
-        return false;
+        return (layerMask & (1 << go.layer)) != 0;
     }
 
     private bool ShouldExcludeRendererFromLocalOcclusion(in OcclusionRendererCache cache, Bounds worldBounds)
