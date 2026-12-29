@@ -9,6 +9,7 @@ public class PlayerAnimator : MonoBehaviour
     [SerializeField] private string fallingParameter = "IsFalling";
     [SerializeField] private string fatalFallingParameter = "IsFatalFalling";
     [SerializeField] private string jumpingParameter = "IsJumping";
+    [SerializeField] private string pushingParameter = "IsPushing";
     
     [Header("Animation Settings")]
     [SerializeField] private float animationSmoothTime = 0.1f;
@@ -65,6 +66,9 @@ public class PlayerAnimator : MonoBehaviour
             
         if (!HasParameter(jumpingParameter))
             Debug.LogWarning($"Animation parameter '{jumpingParameter}' not found in Animator Controller!");
+
+        if (!HasParameter(pushingParameter))
+            Debug.LogWarning($"Animation parameter '{pushingParameter}' not found in Animator Controller!");
     }
     
     private bool HasParameter(string paramName)
@@ -90,6 +94,15 @@ public class PlayerAnimator : MonoBehaviour
         if (HasParameter(fallingParameter))
         {
             animator.SetBool(fallingParameter, isFalling);
+        }
+    }
+
+    // Sets the pushing animation state.
+    public void SetPushingState(bool isPushing)
+    {
+        if (HasParameter(pushingParameter))
+        {
+            animator.SetBool(pushingParameter, isPushing);
         }
     }
     

@@ -141,6 +141,13 @@ public class TimCubeController : MonoBehaviour
             ResetPushEngagement();
         }
 
+        bool isActivelyPushing = characterMovement.IsGrounded
+            && !isRotating
+            && pushableRunode != null
+            && currentTargetCube == pushableRunode
+            && moveDirection.magnitude >= 0.1f;
+        playerAnimator?.SetPushingState(isActivelyPushing);
+
         HandleMouseRotation(mouseHitValid, mouseHit, mouseHitCube);
 
         if (Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame)
